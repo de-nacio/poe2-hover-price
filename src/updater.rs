@@ -196,12 +196,7 @@ pub fn install(rel: Release, state: Shared) {
         set(&state, State::Downloading(rel.clone(), 0));
         let result = download(&rel, &state).and_then(|setup| {
             let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).ok_or("pasta do programa")?;
-            std::process::Command::new(&setup)
-                .arg("--update")
-                .arg("--launch")
-                .arg("--dir")
-                .arg(&dir)
-                .spawn()
+            spawn_detached(&setup, &["--update".as_ref(), "--launch".as_ref(), "--dir".as_ref(), dir.as_os_str()])
                 .map_err(|e| format!("abrir o instalador: {e}"))?;
             Ok(())
         });
@@ -217,6 +212,14 @@ pub fn install(rel: Release, state: Shared) {
             }
         }
     });
+}
+
+/// Abre outro programa sem herdar stdin/stdout/stderr. Depois do FreeConsole (programa aberto
+/// pelo atalho) essas alças apontam para um console que não existe mais, e o CreateProcess
+/// falha com "Não há suporte para o pedido" (erro 50).
+pub fn spawn_detached(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+    use std::process::Stdio;
+    std::process::Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
 }
 
 /// Texto curto do estado, para o launcher e o menu.

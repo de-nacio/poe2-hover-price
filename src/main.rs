@@ -903,6 +903,7 @@ fn run(mut cfg: Config) {
     let mut upd_notified: Option<String> = None;
     let mut upd_polled = Instant::now();
     let mut upd_manual = false;
+    let mut upd_auto_tried: Option<String> = None;
 
     let mut ov = match Overlay::new() {
         Ok(o) => o,
@@ -993,11 +994,11 @@ fn run(mut cfg: Config) {
                     let _ = wake_tx.send(());
                 }
                 ui::Cmd::OpenFolder => {
-                    let _ = std::process::Command::new("explorer").arg(config::app_dir()).spawn();
+                    let _ = updater::spawn_detached("explorer", &[config::app_dir().as_os_str()]);
                 }
                 ui::Cmd::OpenLog => {
                     if let Some(p) = ui::LOG_PATH.get() {
-                        let _ = std::process::Command::new("notepad").arg(p).spawn();
+                        let _ = updater::spawn_detached("notepad", &[p.as_os_str()]);
                     }
                 }
                 ui::Cmd::ReaddTray => {
@@ -1119,8 +1120,10 @@ fn run(mut cfg: Config) {
             // modo automático: instala quando o jogo não está em foco
             if cfg.update_mode == "auto" && matches!(upd_seen, updater::State::Available(_)) && !win::game_focused() {
                 if let Some(r) = upd_release.clone() {
-                    updater::install(r, upd.clone());
-                    upd_seen = updater::State::Downloading(upd_release.clone().unwrap(), 0);
+                    if upd_auto_tried.as_deref() != Some(r.version.as_str()) {
+                        upd_auto_tried = Some(r.version.clone());
+                        updater::install(r, upd.clone());
+                    }
                 }
             }
         }

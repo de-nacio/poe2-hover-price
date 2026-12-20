@@ -108,12 +108,13 @@ fn main() {
                 age_secs: 720,
                 gems_done: 23,
                 gems_total: 58,
-                has_log: true,
                 update_label: Some("versão 1.2.0 disponível".into()),
                 update_button: Some("Atualizar para 1.2.0".into()),
                 ..Default::default()
             };
-            match ui::snapshot(&cfg, &["Conquerors of Wraeclast".into()], status, std::path::Path::new(&out)) {
+            let num = |i: usize| args.get(i).and_then(|a| a.parse::<i32>().ok());
+            let size = num(2).zip(num(3));
+            match ui::snapshot(&cfg, &["Conquerors of Wraeclast".into()], status, std::path::Path::new(&out), size, num(4).unwrap_or(0)) {
                 Ok(()) => println!("salvo em {out}"),
                 Err(e) => eprintln!("erro: {e}"),
             }
@@ -998,9 +999,12 @@ fn launcher_status(
         gems_total,
         panel: ov.panel_visible,
         runes: ov.runes_visible,
-        has_log: ui::LOG_PATH.get().is_some(),
+        checking: matches!(upd, updater::State::Checking),
         update_label: match upd {
             updater::State::Failed(e) if upd_release.is_some() => Some(format!("falha na atualização: {e}")),
+            updater::State::Checking => Some("procurando atualização…".into()),
+            updater::State::UpToDate => Some("você tem a versão mais nova".into()),
+            updater::State::Failed(e) => Some(format!("não consegui procurar atualização: {e}")),
             st => updater::label(st),
         },
         update_button: upd_button(upd, upd_release),

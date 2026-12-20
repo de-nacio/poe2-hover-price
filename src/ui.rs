@@ -383,7 +383,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 use std::cell::Cell;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::UI::Controls::{SetWindowTheme, DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme, DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -413,7 +413,8 @@ pub struct Status {
     pub gems_total: usize,
     pub panel: bool,
     pub runes: bool,
-    pub has_log: bool,
+    /// procurando versão nova agora
+    pub checking: bool,
     /// "versão 1.2.0 disponível", "baixando… 40%", "não consegui atualizar: …"
     pub update_label: Option<String>,
     /// texto do botão de atualizar (None = escondido)
@@ -465,7 +466,10 @@ struct Settings {
     /// configuração atual (campos que não estão na janela são mantidos)
     base: RefCell<Config>,
     fonts: [HFONT; 5],
-    paint: Vec<Paint>,
+    /// desenhos em px reais, sem a rolagem (refeitos a cada `place`)
+    paint: RefCell<Vec<Paint>>,
+    /// cartões: (coluna no layout de 3 colunas, título, índices em `fields`)
+    groups: Vec<(i32, &'static str, Vec<usize>)>,
     brush_bg: HBRUSH,
     brush_input: HBRUSH,
     icon_big: HICON,
@@ -473,7 +477,15 @@ struct Settings {
     status: RefCell<Status>,
     /// aviso no rodapé ("Salvo e aplicado")
     note: RefCell<String>,
-    header_h: i32,
+    /// y da linha dourada sob a barra de ações (px reais, sem rolagem)
+    sep_y: Cell<i32>,
+    /// rolagem vertical em px reais
+    scroll: Cell<i32>,
+    /// `relayout` em andamento / pediram outro no meio (a barra de rolagem muda a largura)
+    busy: Cell<bool>,
+    pending: Cell<bool>,
+    /// guarda o tamanho da janela ao fechar (não no snapshot de teste)
+    remember: bool,
 }
 
 thread_local! {
@@ -575,8 +587,8 @@ const A_PAUSE: usize = 10;
 const A_PANEL: usize = 11;
 const A_RUNES: usize = 12;
 const A_REFRESH: usize = 13;
-const A_FOLDER: usize = 14;
-const A_LOG: usize = 15;
+/// procura versão nova agora (o mesmo do menu da bandeja)
+const A_CHECK: usize = 14;
 const A_QUIT: usize = 16;
 const A_UPDATE: usize = 17;
 const ID_FIRST_FIELD: usize = 100;
@@ -614,7 +626,11 @@ unsafe fn sync_update_button(h: HWND) {
         s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| st.status.borrow().update_button.is_some())).unwrap_or(false)
     });
     if let Ok(b) = GetDlgItem(h, A_UPDATE as i32) {
-        let _ = ShowWindow(b, if show { SW_SHOWNA } else { SW_HIDE });
+        if IsWindowVisible(b).as_bool() != show {
+            let _ = ShowWindow(b, if show { SW_SHOWNA } else { SW_HIDE });
+            // o botão Sair pode mudar de linha
+            relayout();
+        }
     }
 }
 
@@ -648,6 +664,284 @@ unsafe fn make_font(dpi: i32, pt10: i32, weight: i32, face: &str) -> HFONT {
     CreateFontIndirectW(&lf)
 }
 
+const WIN_STYLE: WINDOW_STYLE =
+    WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0 | WS_THICKFRAME.0 | WS_CLIPCHILDREN.0);
+const WIN_EX: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_CONTROLPARENT.0 | WS_EX_APPWINDOW.0);
+
+// ---- grade (em pixels de 96 dpi; `s()` converte) ----
+const MARGIN: i32 = 22;
+const COL_GAP: i32 = 16;
+const COL_MIN: i32 = 330;
+const ROW_H: i32 = 32;
+const PAD: i32 = 16;
+const HEADER_H: i32 = 84;
+/// largura da área interna que cabe as 3 colunas como era antes (tamanho inicial)
+const WIDE_W: i32 = 2 * MARGIN + 3 * 366 + 2 * COL_GAP;
+/// menor área interna permitida ao redimensionar
+const MIN_W: i32 = 470;
+const MIN_H: i32 = 320;
+const ACTIONS: [(usize, i32); 5] = [(A_PAUSE, 132), (A_PANEL, 140), (A_RUNES, 150), (A_REFRESH, 140), (A_CHECK, 196)];
+
+/// Onde fica cada coisa para uma área interna de `width` px (96 dpi). Tudo em px reais, sem rolagem.
+struct Plan {
+    moves: Vec<(HWND, RECT)>,
+    paint: Vec<Paint>,
+    sep_y: i32,
+    height: i32,
+}
+
+/// Colunas que cabem numa área interna de `width` px (96 dpi).
+fn columns_for(width: i32) -> usize {
+    ((width - 2 * MARGIN + COL_GAP) / (COL_MIN + COL_GAP)).clamp(1, 3) as usize
+}
+
+/// Coluna de cada cartão: com 3 colunas, a de sempre; com menos, o cartão vai para a coluna mais curta.
+fn assign_columns(heights: &[(i32, i32)], ncols: usize) -> Vec<usize> {
+    let mut col_y = vec![0; ncols];
+    heights
+        .iter()
+        .map(|&(col, h)| {
+            let c = if ncols == 3 {
+                col.clamp(0, 2) as usize
+            } else {
+                (0..ncols).min_by_key(|&c| col_y[c]).unwrap_or(0)
+            };
+            col_y[c] += h;
+            c
+        })
+        .collect()
+}
+
+unsafe fn plan(st: &Settings, width: i32) -> Plan {
+    let s = |v: i32| v * st.dpi / 96;
+    let rect = |x: i32, y: i32, w: i32, h: i32| RECT { left: s(x), top: s(y), right: s(x + w), bottom: s(y + h) };
+    let mut moves: Vec<(HWND, RECT)> = Vec::new();
+    let mut paint: Vec<Paint> = Vec::new();
+    let mut put = |id: usize, r: RECT| {
+        if let Ok(h) = GetDlgItem(st.hwnd, id as i32) {
+            moves.push((h, r));
+        }
+    };
+
+    // ---- barra de ações: quebra a linha quando não cabe ----
+    let (mut ax, mut ay) = (MARGIN, HEADER_H + 4);
+    for (id, w) in ACTIONS {
+        if ax > MARGIN && ax + w > width - MARGIN {
+            ax = MARGIN;
+            ay += 34 + 8;
+        }
+        put(id, rect(ax, ay, w, 34));
+        ax += w + 8;
+    }
+    // Sair (e Atualizar, quando há versão nova) à direita
+    let right_w = 90 + if st.status.borrow().update_button.is_some() { 208 } else { 0 };
+    if ax + right_w > width - MARGIN {
+        ay += 34 + 8;
+    }
+    put(A_QUIT, rect(width - MARGIN - 90, ay, 90, 34));
+    put(A_UPDATE, rect(width - MARGIN - 90 - 8 - 200, ay, 200, 34));
+    let sep_y = s(ay + 34 + 11);
+    let cards_y = ay + 34 + 22;
+
+    // ---- cartões com os campos ----
+    let ncols = columns_for(width);
+    let col_w = (width - 2 * MARGIN - (ncols as i32 - 1) * COL_GAP) / ncols as i32;
+    let ctrl_w = ((col_w - 2 * PAD) * 2 / 5).clamp(150, 210);
+    let heights: Vec<(i32, i32)> = st.groups.iter().map(|(c, _, f)| (*c, 46 + f.len() as i32 * ROW_H + 8 + 14)).collect();
+    let cols = assign_columns(&heights, ncols);
+    let mut col_y = vec![cards_y; ncols];
+    for ((_, title, idx), c) in st.groups.iter().zip(cols) {
+        let x = MARGIN + c as i32 * (col_w + COL_GAP);
+        let y = col_y[c];
+        let card_h = 46 + idx.len() as i32 * ROW_H + 8;
+        paint.push(Paint::Card(rect(x, y, col_w, card_h)));
+        paint.push(Paint::Text { rc: rect(x + PAD, y + 12, col_w - PAD * 2, 24), text: title.to_string(), font: F_HEAD, color: C_GOLD });
+        col_y[c] = y + card_h + 14;
+        for (k, &i) in idx.iter().enumerate() {
+            let f = &st.fields[i];
+            let ry = y + 46 + k as i32 * ROW_H;
+            let cx = x + col_w - PAD - ctrl_w;
+            if matches!(f.kind, Kind::Check) {
+                moves.push((f.hwnd, rect(x + PAD - 4, ry, col_w - PAD * 2 + 8, 28)));
+                continue;
+            }
+            paint.push(Paint::Text {
+                rc: rect(x + PAD, ry + 5, col_w - PAD * 2 - ctrl_w - 8, 22),
+                text: f.label.to_string(),
+                font: F_BODY,
+                color: C_TEXT,
+            });
+            if matches!(f.kind, Kind::Num(..)) {
+                paint.push(Paint::InputBox(rect(cx, ry + 1, ctrl_w, 27)));
+                moves.push((f.hwnd, rect(cx + 9, ry + 6, ctrl_w - 18, 18)));
+            } else {
+                // a altura de um combobox é a da lista aberta
+                moves.push((f.hwnd, rect(cx, ry + 1, ctrl_w, 260)));
+            }
+        }
+    }
+
+    // ---- rodapé: aviso e botões na mesma linha, ou o aviso em cima quando é estreito ----
+    let fy = col_y.iter().copied().max().unwrap_or(cards_y) + 4;
+    let inner = width - 2 * MARGIN;
+    let btns_w = 120 + 110 + 168;
+    let by = if inner >= btns_w + 16 + 420 {
+        paint.push(Paint::Text { rc: rect(MARGIN, fy + 9, inner - btns_w - 16, 20), text: FOOTER.into(), font: F_SMALL, color: C_MUTED });
+        fy
+    } else {
+        paint.push(Paint::Text { rc: rect(MARGIN, fy + 4, inner, 20), text: FOOTER.into(), font: F_SMALL, color: C_MUTED });
+        fy + 30
+    };
+    let bx = width - MARGIN - 120;
+    for (id, x, w) in [(ID_SAVE, bx, 120), (ID_CANCEL, bx - 110, 102), (ID_DEFAULTS, bx - 110 - 168, 160)] {
+        if let Ok(h) = GetDlgItem(st.hwnd, id as i32) {
+            moves.push((h, rect(x, by, w, 36)));
+        }
+    }
+    Plan { moves, paint, sep_y, height: s(by + 36 + MARGIN) }
+}
+
+const FOOTER: &str = "Fechar esta janela não encerra o overlay: ele continua na bandeja.";
+
+/// Reposiciona tudo para o tamanho atual da janela e a rolagem. Devolve (altura do conteúdo, altura visível, rolagem).
+unsafe fn place(st: &Settings) -> (i32, i32, i32) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(st.hwnd, &mut rc);
+    let width = (rc.right * 96 / st.dpi).max(MIN_W);
+    let p = plan(st, width);
+    let max_scroll = (p.height - rc.bottom).max(0);
+    let sc = st.scroll.get().clamp(0, max_scroll);
+    st.scroll.set(sc);
+    *st.paint.borrow_mut() = p.paint;
+    st.sep_y.set(p.sep_y);
+    if let Ok(mut dwp) = BeginDeferWindowPos(p.moves.len() as i32) {
+        for (h, r) in &p.moves {
+            dwp = match DeferWindowPos(dwp, *h, None, r.left, r.top - sc, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) {
+                Ok(d) => d,
+                Err(_) => break,
+            };
+        }
+        let _ = EndDeferWindowPos(dwp);
+    }
+    let _ = InvalidateRect(st.hwnd, None, false);
+    (p.height, rc.bottom, sc)
+}
+
+/// Refaz o layout e a barra de rolagem. Mostrar/esconder a barra muda a largura e chama de novo (WM_SIZE).
+fn relayout() {
+    let hwnd = SETTINGS.with(|s| {
+        let s = s.try_borrow().ok()?;
+        let st = s.as_ref()?;
+        if st.busy.get() {
+            st.pending.set(true);
+            return None;
+        }
+        st.busy.set(true);
+        Some(st.hwnd)
+    });
+    let Some(hwnd) = hwnd else { return };
+    for _ in 0..4 {
+        let r = SETTINGS.with(|s| {
+            let s = s.try_borrow().ok()?;
+            let st = s.as_ref()?;
+            st.pending.set(false);
+            Some(unsafe { place(st) })
+        });
+        let Some((content, page, pos)) = r else { break };
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: (content - 1).max(0),
+            nPage: page.max(0) as u32,
+            nPos: pos,
+            nTrackPos: 0,
+        };
+        unsafe { SetScrollInfo(hwnd, SB_VERT, &si, true) };
+        let again = SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| st.pending.get())).unwrap_or(false));
+        if !again {
+            break;
+        }
+    }
+    SETTINGS.with(|s| {
+        if let Ok(s) = s.try_borrow() {
+            if let Some(st) = s.as_ref() {
+                st.busy.set(false);
+            }
+        }
+    });
+}
+
+/// Rola até `pos` (px reais).
+fn scroll_to(pos: i32) {
+    let changed = SETTINGS.with(|s| {
+        s.try_borrow().ok().and_then(|s| {
+            s.as_ref().map(|st| {
+                let old = st.scroll.get();
+                st.scroll.set(pos.max(0));
+                old != pos.max(0)
+            })
+        })
+    });
+    if changed == Some(true) {
+        relayout();
+    }
+}
+
+/// Rola o mínimo para o controle `child` ficar visível (Tab num campo escondido).
+unsafe fn ensure_visible(hwnd: HWND, child: HWND) {
+    let (Some(sc), Some(gap)) = (
+        SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| st.scroll.get()))),
+        SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| 12 * st.dpi / 96))),
+    ) else {
+        return;
+    };
+    let mut cr = RECT::default();
+    let mut wr = RECT::default();
+    let _ = GetClientRect(hwnd, &mut cr);
+    let _ = GetWindowRect(child, &mut wr);
+    let mut pts = [POINT { x: wr.left, y: wr.top }, POINT { x: wr.right, y: wr.bottom }];
+    MapWindowPoints(None, hwnd, &mut pts);
+    let (top, bottom) = (pts[0].y, pts[0].y + (wr.bottom - wr.top).min(40 * gap / 12));
+    if top < 0 {
+        scroll_to(sc + top - gap);
+    } else if bottom > cr.bottom {
+        scroll_to(sc + bottom - cr.bottom + gap);
+    }
+}
+
+fn size_file() -> PathBuf {
+    config::app_dir().join("launcher_size.txt")
+}
+
+/// Tamanho guardado da janela: (largura, altura em px de 96 dpi, maximizada).
+fn load_size() -> Option<(i32, i32, bool)> {
+    let t = std::fs::read_to_string(size_file()).ok()?;
+    let mut it = t.split_whitespace();
+    let w = it.next()?.parse().ok()?;
+    let h = it.next()?.parse().ok()?;
+    let max = it.next() == Some("max");
+    Some((w, h, max))
+}
+
+unsafe fn save_size(hwnd: HWND, dpi: i32) {
+    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    if GetWindowPlacement(hwnd, &mut wp).is_err() {
+        return;
+    }
+    let r = wp.rcNormalPosition;
+    let (w, h) = ((r.right - r.left) * 96 / dpi, (r.bottom - r.top) * 96 / dpi);
+    let max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || IsZoomed(hwnd).as_bool();
+    let _ = std::fs::write(size_file(), format!("{w} {h}{}\n", if max { " max" } else { "" }));
+}
+
+/// Moldura da janela (diferença entre o tamanho externo e a área interna) em px reais.
+unsafe fn frame_size(dpi: i32) -> (i32, i32) {
+    let mut rc = RECT::default();
+    let _ = AdjustWindowRectExForDpi(&mut rc, WIN_STYLE, false, WIN_EX, dpi as u32);
+    (rc.right - rc.left, rc.bottom - rc.top)
+}
+
 unsafe fn build_settings(
     cfg: &Config,
     leagues: &[String],
@@ -656,13 +950,11 @@ unsafe fn build_settings(
     visible: bool,
 ) -> windows::core::Result<()> {
     let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    let ex = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW;
     let hwnd = CreateWindowExW(
-        ex,
+        WIN_EX,
         SETTINGS_CLASS,
         w!("poe2-hover-price"),
-        style,
+        WIN_STYLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         400,
@@ -677,6 +969,8 @@ unsafe fn build_settings(
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as _, 4);
     let caption: u32 = C_BG;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as _, 4);
+    // barra de rolagem escura
+    let _ = SetWindowTheme(hwnd, w!("DarkMode_Explorer"), PCWSTR::null());
 
     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
     let s = |v: i32| v * dpi / 96;
@@ -688,28 +982,17 @@ unsafe fn build_settings(
         make_font(dpi, 95, 600, "Segoe UI Semibold"),
     ];
 
-    // ---- grade (em pixels de 96 dpi; `s()` converte) ----
-    let (margin, col_w, col_gap, row_h, pad) = (22, 366, 16, 32, 16);
-    let ctrl_w = 150;
-    let header_h = 84;
-    let actions_y = header_h + 4;
-    let cards_y = actions_y + 34 + 22;
-    let col_x = |c: i32| margin + c * (col_w + col_gap);
-    let width = col_x(3) - col_gap + margin;
-
-    let mut paint: Vec<Paint> = Vec::new();
-    let rect = |x: i32, y: i32, w: i32, h: i32| RECT { left: s(x), top: s(y), right: s(x + w), bottom: s(y + h) };
-
-    let child = |class: PCWSTR, text: &str, style: WINDOW_STYLE, x: i32, y: i32, w: i32, h: i32, id: usize, font: usize| {
+    // os controles nascem em (0,0); `place` os posiciona conforme o tamanho da janela
+    let child = |class: PCWSTR, text: &str, style: WINDOW_STYLE, h: i32, id: usize, font: usize| {
         let t = wide(text);
         let c = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
             PCWSTR(t.as_ptr()),
             WS_CHILD | WS_VISIBLE | style,
-            s(x),
-            s(y),
-            s(w),
+            0,
+            0,
+            s(100),
             s(h),
             hwnd,
             HMENU(id as _),
@@ -720,127 +1003,56 @@ unsafe fn build_settings(
         SendMessageW(c, WM_SETFONT, WPARAM(fonts[font].0 as usize), LPARAM(1));
         c
     };
-    let owner_btn = |text: &str, x, y, w, h, id| {
-        child(w!("BUTTON"), text, WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP, x, y, w, h, id, F_BTN)
-    };
+    let owner_btn = |text: &str, id| child(w!("BUTTON"), text, WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP, 34, id, F_BTN);
 
     // ---- barra de ações ----
-    let mut ax = margin;
-    for (id, w) in [(A_PAUSE, 132), (A_PANEL, 140), (A_RUNES, 150), (A_REFRESH, 140), (A_FOLDER, 112), (A_LOG, 88)] {
-        owner_btn("", ax, actions_y, w, 34, id);
-        ax += w + 8;
+    for (id, _) in ACTIONS {
+        owner_btn("", id);
     }
-    owner_btn("Sair", width - margin - 90, actions_y, 90, 34, A_QUIT);
-    let upd = owner_btn("", width - margin - 90 - 8 - 200, actions_y, 200, 34, A_UPDATE);
+    owner_btn("Sair", A_QUIT);
+    let upd = owner_btn("", A_UPDATE);
     let _ = ShowWindow(upd, SW_HIDE);
 
-    // ---- cartões com os campos ----
-    let mut groups: Vec<(i32, &'static str, Vec<Row>)> = Vec::new();
+    // ---- campos ----
+    let mut groups: Vec<(i32, &'static str, Vec<usize>)> = Vec::new();
+    let mut fields = Vec::new();
+    let mut next_id = ID_FIRST_FIELD;
     for r in rows(leagues) {
         if matches!(r.kind, Kind::Header) {
             groups.push((r.col, r.label, Vec::new()));
-        } else if let Some(g) = groups.last_mut() {
-            g.2.push(r);
+            continue;
         }
-    }
-    let mut fields = Vec::new();
-    let mut col_y = [cards_y; 3];
-    let mut next_id = ID_FIRST_FIELD;
-    for (col, title, items) in groups {
-        let x = col_x(col);
-        let y = col_y[col as usize];
-        let card_h = 46 + items.len() as i32 * row_h + 8;
-        paint.push(Paint::Card(rect(x, y, col_w, card_h)));
-        paint.push(Paint::Text { rc: rect(x + pad, y + 12, col_w - pad * 2, 24), text: title.to_string(), font: F_HEAD, color: C_GOLD });
-        col_y[col as usize] = y + card_h + 14;
-        for (k, r) in items.into_iter().enumerate() {
-            let ry = y + 46 + k as i32 * row_h;
-            let id = next_id;
-            next_id += 1;
-            let cx = x + col_w - pad - ctrl_w;
-            let h = match &r.kind {
-                Kind::Check => owner_btn(r.label, x + pad - 4, ry, col_w - pad * 2 + 8, 28, id),
-                kind => {
-                    paint.push(Paint::Text {
-                        rc: rect(x + pad, ry + 5, col_w - pad * 2 - ctrl_w - 8, 22),
-                        text: r.label.to_string(),
-                        font: F_BODY,
-                        color: C_TEXT,
-                    });
-                    let c = match kind {
-                        Kind::Num(..) => {
-                            paint.push(Paint::InputBox(rect(cx, ry + 1, ctrl_w, 27)));
-                            child(w!("EDIT"), "", WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP, cx + 9, ry + 6, ctrl_w - 18, 18, id, F_BODY)
-                        }
-                        Kind::Text(_) => child(
-                            w!("COMBOBOX"),
-                            "",
-                            WINDOW_STYLE((CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32) | WS_TABSTOP | WS_VSCROLL,
-                            cx,
-                            ry + 1,
-                            ctrl_w,
-                            260,
-                            id,
-                            F_BODY,
-                        ),
-                        _ => child(
-                            w!("COMBOBOX"),
-                            "",
-                            WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
-                            cx,
-                            ry + 1,
-                            ctrl_w,
-                            260,
-                            id,
-                            F_BODY,
-                        ),
-                    };
-                    if matches!(kind, Kind::Text(_) | Kind::Pick(_)) {
-                        let _ = SetWindowTheme(c, w!("DarkMode_CFD"), PCWSTR::null());
-                        let opts: Vec<String> = match kind {
-                            Kind::Text(o) => o.clone(),
-                            Kind::Pick(o) => o.iter().map(|(_, l)| l.clone()).collect(),
-                            _ => Vec::new(),
-                        };
-                        for o in opts {
-                            let t = wide(&o);
-                            SendMessageW(c, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
-                        }
-                    }
-                    c
+        let Some(g) = groups.last_mut() else { continue };
+        let id = next_id;
+        next_id += 1;
+        let h = match &r.kind {
+            Kind::Check => owner_btn(r.label, id),
+            Kind::Num(..) => child(w!("EDIT"), "", WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP, 18, id, F_BODY),
+            kind => {
+                let style = if matches!(kind, Kind::Text(_)) { CBS_DROPDOWN | CBS_AUTOHSCROLL } else { CBS_DROPDOWNLIST };
+                let c = child(w!("COMBOBOX"), "", WINDOW_STYLE(style as u32) | WS_TABSTOP | WS_VSCROLL, 260, id, F_BODY);
+                let _ = SetWindowTheme(c, w!("DarkMode_CFD"), PCWSTR::null());
+                let opts: Vec<String> = match kind {
+                    Kind::Text(o) => o.clone(),
+                    Kind::Pick(o) => o.iter().map(|(_, l)| l.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                for o in opts {
+                    let t = wide(&o);
+                    SendMessageW(c, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
                 }
-            };
-            fields.push(Field { key: r.key, label: r.label, kind: r.kind, hwnd: h, checked: Cell::new(false) });
-        }
+                c
+            }
+        };
+        g.2.push(fields.len());
+        fields.push(Field { key: r.key, label: r.label, kind: r.kind, hwnd: h, checked: Cell::new(false) });
     }
 
     // ---- rodapé ----
-    let fy = col_y.iter().copied().max().unwrap_or(cards_y) + 4;
-    paint.push(Paint::Text {
-        rc: rect(margin, fy + 9, 560, 20),
-        text: "Fechar esta janela não encerra o overlay: ele continua na bandeja.".into(),
-        font: F_SMALL,
-        color: C_MUTED,
-    });
-    let bx = width - margin - 120;
-    owner_btn("Salvar", bx, fy, 120, 36, ID_SAVE);
-    owner_btn("Fechar", bx - 110, fy, 102, 36, ID_CANCEL);
-    owner_btn("Restaurar padrões", bx - 110 - 168, fy, 160, 36, ID_DEFAULTS);
-    let height = fy + 36 + margin;
+    owner_btn("Salvar", ID_SAVE);
+    owner_btn("Fechar", ID_CANCEL);
+    owner_btn("Restaurar padrões", ID_DEFAULTS);
 
-    // tamanho da janela a partir da área interna, centralizada no monitor do mouse
-    let mut rc = RECT { left: 0, top: 0, right: s(width), bottom: s(height) };
-    let _ = AdjustWindowRectExForDpi(&mut rc, style, false, ex, dpi as u32);
-    let (ww, wh) = (rc.right - rc.left, rc.bottom - rc.top);
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let m = crate::win::monitor_rect(pt);
-    let (x, y) = if visible {
-        (m.left + ((m.right - m.left) - ww) / 2, (m.top + ((m.bottom - m.top) - wh) / 2).max(m.top))
-    } else {
-        (-20000, -20000)
-    };
-    let _ = SetWindowPos(hwnd, None, x, y, ww, wh, SWP_NOZORDER);
     if !icon.is_invalid() {
         SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
         SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
@@ -851,20 +1063,44 @@ unsafe fn build_settings(
         fields,
         base: RefCell::new(cfg.clone()),
         fonts,
-        paint,
+        paint: RefCell::new(Vec::new()),
+        groups,
         brush_bg: CreateSolidBrush(COLORREF(C_BG)),
         brush_input: CreateSolidBrush(COLORREF(C_INPUT)),
         icon_big: make_icon(s(46), false),
         dpi,
         status: RefCell::new(status),
         note: RefCell::new(String::new()),
-        header_h: s(header_h),
+        sep_y: Cell::new(0),
+        scroll: Cell::new(0),
+        busy: Cell::new(false),
+        pending: Cell::new(false),
+        remember: visible,
     };
     fill(&st, cfg);
+    // tamanho inicial: o guardado da última vez, ou o que cabe as 3 colunas (limitado ao monitor)
+    let natural_h = plan(&st, WIDE_W).height;
     SETTINGS.with(|s| *s.borrow_mut() = Some(st));
     sync_update_button(hwnd);
+
+    let (fw, fh) = frame_size(dpi);
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let m = crate::win::monitor_rect(pt);
+    let (mw, mh) = (m.right - m.left, m.bottom - m.top);
+    let saved = if visible { load_size() } else { None };
+    let (ww, wh, maximized) = match saved {
+        Some((w, h, max)) => (s(w), s(h), max),
+        None => (s(WIDE_W) + fw, natural_h + fh, false),
+    };
+    let ww = ww.clamp(s(MIN_W) + fw, mw.max(s(MIN_W) + fw));
+    // fora do teste, deixa espaço para a barra de tarefas
+    let wh = if visible { wh.clamp(s(MIN_H) + fh, (mh - s(48)).max(s(MIN_H) + fh)) } else { wh };
+    let (x, y) = if visible { (m.left + (mw - ww) / 2, (m.top + (mh - s(48) - wh) / 2).max(m.top)) } else { (-20000, -20000) };
+    let _ = SetWindowPos(hwnd, None, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    relayout();
     if visible {
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
     } else {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -916,16 +1152,19 @@ unsafe fn paint_window(st: &Settings, hdc: HDC, rc: &RECT) {
     FillRect(hdc, rc, st.brush_bg);
     SetBkMode(hdc, TRANSPARENT);
     let s = |v: i32| v * st.dpi / 96;
+    // tudo rola junto: o cabeçalho também
+    let oy = -st.scroll.get();
+    let off = |r: &RECT| RECT { top: r.top + oy, bottom: r.bottom + oy, ..*r };
 
     // cabeçalho: moeda, nome e status
-    let _ = DrawIconEx(hdc, s(22), s(18), st.icon_big, s(46), s(46), 0, None, DI_NORMAL);
-    let title = RECT { left: s(80), top: s(14), right: rc.right - s(22), bottom: s(48) };
+    let _ = DrawIconEx(hdc, s(22), s(18) + oy, st.icon_big, s(46), s(46), 0, None, DI_NORMAL);
+    let title = RECT { left: s(80), top: s(14) + oy, right: rc.right - s(22), bottom: s(48) + oy };
     text(hdc, st.fonts[F_TITLE], "poe2-hover-price", &title, C_GOLD, DT_LEFT | DT_VCENTER);
     let ver = RECT { left: title.left + text_width(hdc, st.fonts[F_TITLE], "poe2-hover-price") + s(10), top: title.top + s(10), ..title };
     text(hdc, st.fonts[F_SMALL], concat!("v", env!("CARGO_PKG_VERSION")), &ver, C_MUTED, DT_LEFT | DT_VCENTER);
     let stt = st.status.borrow();
     let (dot, state) = if stt.paused { (C_MUTED, "Pausado") } else { (C_GREEN, "Ativo") };
-    let mut line = RECT { left: s(80), top: s(50), right: rc.right - s(22), bottom: s(72) };
+    let mut line = RECT { left: s(80), top: s(50) + oy, right: rc.right - s(22), bottom: s(72) + oy };
     text(hdc, st.fonts[F_BODY], "●", &line, dot, DT_LEFT | DT_VCENTER);
     line.left += s(16);
     text(hdc, st.fonts[F_HEAD], state, &line, C_TEXT, DT_LEFT | DT_VCENTER);
@@ -955,23 +1194,25 @@ unsafe fn paint_window(st: &Settings, hdc: HDC, rc: &RECT) {
     drop(stt);
 
     // linha dourada fina sob a barra de ações
-    let y = st.header_h + s(4 + 34 + 11);
+    let y = st.sep_y.get() + oy;
     let sep = RECT { left: s(22), top: y, right: rc.right - s(22), bottom: y + 1 };
     let b = CreateSolidBrush(COLORREF(C_CARD_EDGE));
     FillRect(hdc, &sep, b);
     let _ = DeleteObject(b);
 
-    for p in &st.paint {
+    let paint = st.paint.borrow();
+    for p in paint.iter() {
         match p {
-            Paint::Card(r) => round_rect(hdc, r, C_CARD, C_CARD_EDGE, s(12)),
-            Paint::InputBox(r) => round_rect(hdc, r, C_INPUT, C_INPUT_EDGE, s(8)),
-            Paint::Text { rc, text: t, font, color } => text(hdc, st.fonts[*font], t, rc, *color, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS),
+            Paint::Card(r) => round_rect(hdc, &off(r), C_CARD, C_CARD_EDGE, s(12)),
+            Paint::InputBox(r) => round_rect(hdc, &off(r), C_INPUT, C_INPUT_EDGE, s(8)),
+            Paint::Text { rc, text: t, font, color } => text(hdc, st.fonts[*font], t, &off(rc), *color, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS),
         }
     }
     let note = st.note.borrow();
     if !note.is_empty() {
-        if let Some(Paint::Text { rc: r, .. }) = st.paint.iter().rev().find(|p| matches!(p, Paint::Text { font: F_SMALL, .. })) {
-            let r2 = RECT { top: r.top - s(20), bottom: r.top - s(2), ..*r };
+        if let Some(Paint::Text { rc: r, .. }) = paint.iter().rev().find(|p| matches!(p, Paint::Text { font: F_SMALL, .. })) {
+            let r = off(r);
+            let r2 = RECT { top: r.top - s(20), bottom: r.top - s(2), ..r };
             text(hdc, st.fonts[F_HEAD], &note, &r2, C_GREEN, DT_LEFT | DT_VCENTER);
         }
     }
@@ -1020,8 +1261,10 @@ unsafe fn draw_item(st: &Settings, d: &DRAWITEMSTRUCT) {
         A_PANEL => (format!("Histórico  {}", base.hotkey_panel), stt.panel),
         A_RUNES => (format!("Runeshapes  {}", base.hotkey_runeshape), stt.runes),
         A_REFRESH => ("⟳  Atualizar preços".to_string(), false),
-        A_FOLDER => ("Abrir pasta".to_string(), false),
-        A_LOG => ("Ver log".to_string(), false),
+        A_CHECK => (
+            if stt.checking { "Procurando…".to_string() } else { "Procurar atualizações".to_string() },
+            stt.checking,
+        ),
         A_QUIT => ("Sair".to_string(), false),
         A_UPDATE => (stt.update_button.clone().unwrap_or_default(), false),
         ID_SAVE => ("Salvar".to_string(), false),
@@ -1029,14 +1272,13 @@ unsafe fn draw_item(st: &Settings, d: &DRAWITEMSTRUCT) {
         ID_DEFAULTS => ("Restaurar padrões".to_string(), false),
         _ => (String::new(), false),
     };
-    let disabled = id == A_LOG && !stt.has_log;
     let primary = id == ID_SAVE || id == A_UPDATE;
     let (fill, edge, fg) = if primary {
         (if down { C_GOLD_DARK } else { C_GOLD }, C_GOLD, C_BG)
     } else if active {
         (if down { C_BTN } else { C_BTN_DOWN }, C_GOLD, C_GOLD)
     } else {
-        (if down { C_BTN_DOWN } else { C_BTN }, if focus { C_GOLD_DARK } else { C_CARD_EDGE }, if disabled { C_OFF } else { C_TEXT })
+        (if down { C_BTN_DOWN } else { C_BTN }, if focus { C_GOLD_DARK } else { C_CARD_EDGE }, C_TEXT)
     };
     let fg = if id == A_QUIT && !down { rgb(224, 120, 110) } else { fg };
     round_rect(hdc, &rc, fill, edge, s(10));
@@ -1194,8 +1436,52 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 None => DefWindowProcW(hwnd, msg, wp, lp),
             }
         }
+        WM_SIZE => {
+            relayout();
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lp.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+            let (fw, fh) = frame_size(dpi);
+            // + a barra de rolagem
+            mmi.ptMinTrackSize = POINT { x: (MIN_W + 18) * dpi / 96 + fw, y: MIN_H * dpi / 96 + fh };
+            LRESULT(0)
+        }
+        WM_VSCROLL => {
+            let mut si = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+            let _ = GetScrollInfo(hwnd, SB_VERT, &mut si);
+            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+            let line = 40 * dpi / 96;
+            let page = (si.nPage as i32 * 9 / 10).max(line);
+            let pos = match SCROLLBAR_COMMAND((wp.0 & 0xFFFF) as i32) {
+                SB_LINEUP => si.nPos - line,
+                SB_LINEDOWN => si.nPos + line,
+                SB_PAGEUP => si.nPos - page,
+                SB_PAGEDOWN => si.nPos + page,
+                SB_THUMBTRACK | SB_THUMBPOSITION => si.nTrackPos,
+                SB_TOP => 0,
+                SB_BOTTOM => si.nMax,
+                _ => si.nPos,
+            };
+            scroll_to(pos);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+            let cur = SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| st.scroll.get()))).unwrap_or(0);
+            scroll_to(cur - delta * (100 * dpi / 96) / 120);
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
+            let code = (wp.0 >> 16) & 0xFFFF;
+            // Tab num campo que está fora da vista: rola até ele
+            if (code == EN_SETFOCUS as usize || code == CBN_SETFOCUS as usize) && lp.0 != 0 {
+                ensure_visible(hwnd, HWND(lp.0 as _));
+                return LRESULT(0);
+            }
             // nada de DestroyWindow/MessageBox com o RefCell emprestado: decide e age depois
             let action = SETTINGS.with(|s| {
                 let s = s.borrow();
@@ -1243,13 +1529,9 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         *st.note.borrow_mut() = "Baixando preços do poe.ninja…".into();
                         Action::Repaint
                     }
-                    A_FOLDER => {
-                        push(Cmd::OpenFolder);
-                        Action::None
-                    }
-                    A_LOG => {
-                        if st.status.borrow().has_log {
-                            push(Cmd::OpenLog);
+                    A_CHECK => {
+                        if !st.status.borrow().checking {
+                            push(Cmd::CheckUpdate);
                         }
                         Action::None
                     }
@@ -1285,6 +1567,10 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             LRESULT(0)
         }
         WM_DESTROY => {
+            let remember = SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| (st.remember, st.dpi))));
+            if let Some((true, dpi)) = remember {
+                save_size(hwnd, dpi);
+            }
             let st = SETTINGS.with(|s| s.borrow_mut().take());
             if let Some(st) = st {
                 for f in st.fonts {
@@ -1301,14 +1587,21 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 }
 
 /// Teste: monta a janela fora da tela (sem roubar o foco) e salva uma imagem dela.
-pub fn snapshot(cfg: &Config, leagues: &[String], status: Status, path: &std::path::Path) -> Result<(), String> {
+/// `size`: área interna em px de 96 dpi (testa o redimensionamento); `scroll`: rolagem em px reais.
+pub fn snapshot(cfg: &Config, leagues: &[String], status: Status, path: &std::path::Path, size: Option<(i32, i32)>, scroll: i32) -> Result<(), String> {
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     register_classes();
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON).max(16) };
-    let icon = make_icon(size, false);
+    let icon_px = unsafe { GetSystemMetrics(SM_CXSMICON).max(16) };
+    let icon = make_icon(icon_px, false);
     unsafe {
         build_settings(cfg, leagues, icon, status, false).map_err(|e| e.to_string())?;
         let hwnd = SETTINGS.with(|s| s.borrow().as_ref().map(|s| s.hwnd)).ok_or("sem janela")?;
+        if let Some((w, h)) = size {
+            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+            let (fw, fh) = frame_size(dpi);
+            let _ = SetWindowPos(hwnd, None, 0, 0, w * dpi / 96 + fw, h * dpi / 96 + fh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        }
+        scroll_to(scroll);
         let mut rc = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rc);
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
@@ -1352,7 +1645,15 @@ pub fn snapshot(cfg: &Config, leagues: &[String], status: Status, path: &std::pa
 pub fn dialog_message(msg: &MSG) -> bool {
     let h = SETTINGS.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|s| s.hwnd)));
     match h {
-        Some(h) => unsafe { IsDialogMessageW(h, msg).as_bool() },
+        Some(h) => unsafe {
+            // a roda do mouse rola a janela, em vez de trocar o valor do combobox com foco
+            // (a lista aberta de um combobox não é filha da janela: essa continua rolando a lista)
+            if msg.message == WM_MOUSEWHEEL && (msg.hwnd == h || IsChild(h, msg.hwnd).as_bool()) {
+                SendMessageW(h, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+                return true;
+            }
+            IsDialogMessageW(h, msg).as_bool()
+        },
         None => false,
     }
 }

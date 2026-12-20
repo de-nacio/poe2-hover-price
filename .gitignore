@@ -1,0 +1,8 @@
+/target/
+/installer/target/
+/dist/
+*.log
+*.bmp
+config.toml
+*_cache.json
+runeshape_trade.json

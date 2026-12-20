@@ -1,0 +1,1509 @@
+//! poe2-hover-price: passe o mouse no item, veja o preço. Sem apertar nada.
+//!
+//! Fluxo: mouse parado (dwell) -> captura a área em volta -> OCR do Windows ->
+//!   - item com preço por nome (currency, omen, único...) -> preço do poe.ninja
+//!   - item mágico/raro -> tier de cada mod -> busca no trade com os 3 melhores tiers
+
+mod config;
+mod gem;
+mod item;
+mod matcher;
+mod moddata;
+mod ocr;
+mod overlay;
+mod prices;
+mod runeshape;
+mod trade;
+mod ui;
+mod updater;
+mod win;
+
+use config::Config;
+use gem::GemInfo;
+use item::{ItemInfo, Rarity};
+use matcher::Found;
+use moddata::ModIndex;
+use overlay::{Line, Overlay, GOLD, GRAY, GREEN, WHITE};
+use prices::{PriceDb, PriceEntry};
+use serde_json::Value;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+use trade::TradeOut;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+type SharedDb = Arc<RwLock<Arc<PriceDb>>>;
+type SharedMods = Arc<RwLock<Option<Arc<ModIndex>>>>;
+/// configuração atual; a janela de configurações troca o conteúdo
+type SharedCfg = Arc<RwLock<Config>>;
+/// preços das gemas dos runeshapes, buscados aos poucos no trade
+type SharedRs = Arc<RwLock<runeshape::GemPrices>>;
+
+enum Detection {
+    Priced(Found),
+    Item(ItemInfo),
+    Gem(GemInfo),
+}
+
+struct ScanReq {
+    seq: u64,
+    rect: (i32, i32, i32, i32),
+    cursor: POINT,
+}
+
+struct ScanRes {
+    seq: u64,
+    det: Option<Detection>,
+    ms: u128,
+}
+
+struct TradeReq {
+    key: String,
+    /// (quantos mods, query) — tenta em ordem enquanto não houver anúncios
+    queries: Vec<(usize, Value)>,
+}
+
+struct TradeRes {
+    key: String,
+    out: TradeOut,
+    used: usize,
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let cfg = config::load();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--lookup") => cli_lookup(&cfg, &args[1..].join(" ")),
+        Some("--ocr-file") => cli_ocr_file(&cfg, &args[1..]),
+        Some("--ocr-test") => cli_ocr_test(&cfg, args.get(1).and_then(|s| s.parse().ok()).unwrap_or(3)),
+        Some("--refresh") => {
+            let db = fetch_and_save(&cfg);
+            println!("{} itens com preço na liga '{}'", db.items.len(), db.league);
+        }
+        Some("--runeshape-file") => cli_runeshape_file(&cfg, &args[1..]),
+        Some("--runeshapes") => {
+            let db = load_db_blocking(&cfg);
+            let gp = runeshape::GemPrices::load();
+            let lines = runeshape::panel_lines(&db, &gp, &cfg.display_currency, cfg.runeshape_max_items, &cfg.hotkey_runeshape, |_| 0);
+            for l in lines {
+                println!("{}", l.text);
+            }
+        }
+        Some("--settings-snapshot") => {
+            let out = args.get(1).cloned().unwrap_or_else(|| "settings.bmp".into());
+            let status = ui::Status {
+                league: "Conquerors of Wraeclast".into(),
+                items: 1201,
+                age_secs: 720,
+                gems_done: 23,
+                gems_total: 58,
+                has_log: true,
+                update_label: Some("versão 1.2.0 disponível".into()),
+                update_button: Some("Atualizar para 1.2.0".into()),
+                ..Default::default()
+            };
+            match ui::snapshot(&cfg, &["Conquerors of Wraeclast".into()], status, std::path::Path::new(&out)) {
+                Ok(()) => println!("salvo em {out}"),
+                Err(e) => eprintln!("erro: {e}"),
+            }
+        }
+        Some("-h") | Some("--help") => print_help(),
+        _ => run(cfg),
+    }
+}
+
+fn print_help() {
+    println!(
+        "poe2-hover-price\n\
+         \n  (sem argumentos)        roda o overlay\
+         \n  --lookup <nome>         testa a busca de preço por texto (ex.: --lookup Divine 0rb)\
+         \n  --ocr-test [segundos]   espera N s, lê a tela em volta do mouse e mostra o que achou\
+         \n  --ocr-file <img> [x y]  roda tudo num print (png/jpg/bmp); x y = posição do mouse no print\
+         \n  --refresh               baixa os preços agora\
+         \n  --runeshapes            mostra o painel de runeshapes no terminal\n"
+    );
+}
+
+// ---------------- preços e dados ----------------
+
+fn fetch_and_save(cfg: &Config) -> PriceDb {
+    println!("[preços] baixando do poe.ninja...");
+    match prices::fetch_all(&cfg.league) {
+        Ok(db) => {
+            prices::save_cache(&db);
+            println!("[preços] {} itens, liga '{}'", db.items.len(), db.league);
+            db
+        }
+        Err(e) => {
+            eprintln!("[preços] falhou: {e}");
+            prices::load_cache().unwrap_or_default()
+        }
+    }
+}
+
+fn league_ok(cfg: &Config, db: &PriceDb) -> bool {
+    cfg.league.eq_ignore_ascii_case("auto") || db.league == cfg.league
+}
+
+fn load_db_blocking(cfg: &Config) -> PriceDb {
+    match prices::load_cache() {
+        Some(db) if league_ok(cfg, &db) && db.age_secs() < cfg.refresh_minutes * 60 && !db.by_id.is_empty() => db,
+        _ => fetch_and_save(cfg),
+    }
+}
+
+/// Mantém os preços atualizados. Uma mensagem em `wake` força a atualização na hora.
+fn spawn_refresher(scfg: SharedCfg, shared: SharedDb, wake: Receiver<()>) {
+    std::thread::spawn(move || {
+        let mut force = false;
+        loop {
+            let cfg = scfg.read().unwrap().clone();
+            let (age, ok) = {
+                let db = shared.read().unwrap();
+                (db.age_secs(), league_ok(&cfg, &db) && !db.items.is_empty() && !db.by_id.is_empty())
+            };
+            let period = cfg.refresh_minutes.max(5) * 60;
+            let wait = if force || !ok || age >= period {
+                let db = fetch_and_save(&cfg);
+                let good = !db.items.is_empty();
+                if good {
+                    *shared.write().unwrap() = Arc::new(db);
+                }
+                if good { period } else { 120 }
+            } else {
+                period - age
+            };
+            force = match wake.recv_timeout(Duration::from_secs(wait)) {
+                Ok(()) => true,
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+        }
+    });
+}
+
+fn load_mods() -> Option<Arc<ModIndex>> {
+    match moddata::load_or_download() {
+        Ok(d) => Some(Arc::new(ModIndex::new(d))),
+        Err(e) => {
+            eprintln!("[mods] sem dados de mods ({e}); itens raros/mágicos desativados");
+            None
+        }
+    }
+}
+
+// ---------------- leitura da tela ----------------
+
+fn scan_rect(cfg: &Config, p: POINT) -> (i32, i32, i32, i32) {
+    let m = win::monitor_rect(p);
+    let (mw, mh) = (m.right - m.left, m.bottom - m.top);
+    let w = cfg.capture_width.clamp(100, mw);
+    let x = (p.x - w / 2).clamp(m.left, m.right - w);
+    let (y, h) = if cfg.capture_height <= 0 {
+        (m.top, mh)
+    } else {
+        let h = cfg.capture_height.clamp(100, mh);
+        ((p.y - h / 2).clamp(m.top, m.bottom - h), h)
+    };
+    (x, y, w, h)
+}
+
+struct Analysis {
+    det: Option<Detection>,
+    lines: Vec<matcher::OcrLine>,
+    /// imagem exatamente como foi para o OCR
+    img: Vec<u8>,
+    w: i32,
+    h: i32,
+}
+
+/// OCR + reconhecimento numa imagem BGRA; (cx, cy) = posição do mouse dentro da imagem.
+#[allow(clippy::too_many_arguments)]
+fn analyze(
+    cfg: &Config,
+    engine: &ocr::Ocr,
+    db: &PriceDb,
+    mods: Option<&ModIndex>,
+    raw: Vec<u8>,
+    w: i32,
+    h: i32,
+    cx: f32,
+    cy: f32,
+) -> Result<Analysis, String> {
+    let mut img = raw.clone();
+    if cfg.ocr_preprocess {
+        ocr::preprocess(&mut img);
+    }
+    let max_dim = ocr::Ocr::max_dimension() as f32;
+    let scale = cfg.ocr_scale.clamp(0.5, 3.0).min(max_dim / w.max(h) as f32);
+    let (img, iw, ih) = if (scale - 1.0).abs() > 0.01 {
+        ocr::upscale(&img, w, h, scale)
+    } else {
+        (img, w, h)
+    };
+    let mut lines = engine.recognize(&img, iw, ih).map_err(|e| format!("OCR: {e}"))?;
+    for l in &mut lines {
+        l.x /= scale;
+        l.y /= scale;
+        l.w /= scale;
+        l.h /= scale;
+    }
+    let max_dist = cfg.max_match_distance as f32;
+    let priced = matcher::find(db, &lines, cx, cy, max_dist);
+    let item = mods.and_then(|m| item::analyze(m, &lines, &raw, w, h, cx, cy, max_dist));
+    let gem = mods.and_then(|m| gem::analyze(m, &lines, cx, cy, max_dist));
+    let det = choose(priced, item, gem);
+    Ok(Analysis { det, lines, img, w: iw, h: ih })
+}
+
+/// Qual leitura vale quando mais de uma achou algo.
+fn choose(priced: Option<Found>, item: Option<ItemInfo>, gem: Option<GemInfo>) -> Option<Detection> {
+    let unique = item.as_ref().is_some_and(|i| i.rarity == Rarity::Unique);
+    let item = item.filter(|i| matches!(i.rarity, Rarity::Magic | Rarity::Rare));
+    let (item_d, gem_d) = (item.as_ref().map(|i| i.dist), gem.as_ref().map(|g| g.dist));
+    if let Some(p) = priced {
+        // nome com preço no poe.ninja (único, gema bruta, suporte de linhagem...) ganha,
+        // a não ser que outra leitura esteja bem mais perto do mouse
+        let near = |d: Option<f32>| d.map_or(true, |d| p.dist <= d + 60.0);
+        if unique || (near(item_d) && near(gem_d)) {
+            return Some(Detection::Priced(p));
+        }
+    }
+    match (item, gem) {
+        (Some(i), Some(g)) if g.dist < i.dist => Some(Detection::Gem(g)),
+        (Some(i), _) => Some(Detection::Item(i)),
+        (None, Some(g)) => Some(Detection::Gem(g)),
+        (None, None) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan(
+    cfg: &Config,
+    engine: &ocr::Ocr,
+    db: &PriceDb,
+    mods: Option<&ModIndex>,
+    rect: (i32, i32, i32, i32),
+    cursor: POINT,
+) -> Result<Analysis, String> {
+    let (x, y, w, h) = rect;
+    let raw = win::capture(x, y, w, h)?;
+    analyze(cfg, engine, db, mods, raw, w, h, (cursor.x - x) as f32, (cursor.y - y) as f32)
+}
+
+fn spawn_worker(scfg: SharedCfg, shared: SharedDb, mods: SharedMods, rx: Receiver<ScanReq>, tx: Sender<ScanRes>) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let mut lang = String::new();
+        let mut engine: Option<ocr::Ocr> = None;
+        for req in rx {
+            let cfg = scfg.read().unwrap().clone();
+            if engine.is_none() || lang != cfg.ocr_language {
+                lang = cfg.ocr_language.clone();
+                engine = match ocr::Ocr::new(&lang) {
+                    Ok(e) => {
+                        println!("[ocr] idioma: {}", e.lang);
+                        Some(e)
+                    }
+                    Err(e) => {
+                        eprintln!("[ocr] {e}");
+                        None
+                    }
+                };
+            }
+            let t = Instant::now();
+            let db = shared.read().unwrap().clone();
+            let md = mods.read().unwrap().clone();
+            let det = match engine.as_ref().map(|e| scan(&cfg, e, &db, md.as_deref(), req.rect, req.cursor)) {
+                Some(Ok(a)) => {
+                    if cfg.debug {
+                        println!("--- OCR ({} linhas, {} ms)", a.lines.len(), t.elapsed().as_millis());
+                        for l in &a.lines {
+                            println!("  [{:>4.0},{:>4.0}] {}", l.x, l.y, l.text);
+                        }
+                    }
+                    a.det
+                }
+                Some(Err(e)) => {
+                    eprintln!("[scan] {e}");
+                    None
+                }
+                None => None,
+            };
+            let _ = tx.send(ScanRes { seq: req.seq, det, ms: t.elapsed().as_millis() });
+        }
+    });
+}
+
+/// Parte da tela onde o jogo abre a janela "Runeshape Combinations" (lado esquerdo).
+fn rows_rect(m: windows::Win32::Foundation::RECT) -> (i32, i32, i32, i32) {
+    let (mw, mh) = (m.right - m.left, m.bottom - m.top);
+    (m.left, m.top + mh * 6 / 100, mw * 31 / 100, mh * 84 / 100)
+}
+
+/// Lê a janela de runeshapes do jogo e devolve as linhas achadas (posições na tela).
+fn scan_rows(cfg: &Config, engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Vec<runeshape::Row> {
+    let (x, y, w, h) = rect;
+    let mut img = match raw {
+        Some(r) => r,
+        None => match win::capture(x, y, w, h) {
+            Ok(i) => i,
+            Err(_) => return Vec::new(),
+        },
+    };
+    if cfg.ocr_preprocess {
+        ocr::preprocess(&mut img);
+    }
+    let Ok(lines) = engine.recognize(&img, w, h) else { return Vec::new() };
+    let mut rows = runeshape::find_rows(&lines);
+    for r in &mut rows {
+        r.y += y as f32;
+        r.right += x as f32;
+    }
+    rows
+}
+
+/// Enquanto o jogo está em foco, procura a janela de runeshapes ~1× por segundo.
+fn spawn_rows_scanner(scfg: SharedCfg, active: Arc<AtomicBool>, tx: Sender<Vec<runeshape::Row>>) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let mut engine: Option<(String, ocr::Ocr)> = None;
+        let mut found = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(if found { 700 } else { 1100 }));
+            let cfg = scfg.read().unwrap().clone();
+            if !active.load(Ordering::Relaxed) || !cfg.runeshape_auto {
+                if found {
+                    found = false;
+                    let _ = tx.send(Vec::new());
+                }
+                continue;
+            }
+            if engine.as_ref().map_or(true, |(l, _)| *l != cfg.ocr_language) {
+                engine = ocr::Ocr::new(&cfg.ocr_language).ok().map(|e| (cfg.ocr_language.clone(), e));
+            }
+            let Some((_, e)) = &engine else { continue };
+            let mut p = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+            }
+            let rows = scan_rows(&cfg, e, rows_rect(win::monitor_rect(p)), None);
+            found = !rows.is_empty();
+            if tx.send(rows).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Preço ao lado de cada linha, alinhado com ela. Devolve (linhas, x, y) para o overlay.
+fn row_lines(cfg: &Config, db: &PriceDb, gp: &runeshape::GemPrices, rows: &[runeshape::Row]) -> (Vec<Line>, i32, i32) {
+    let lh = overlay::small_line_height();
+    let top = rows.iter().map(|r| (r.y + r.h / 2.0) as i32 - lh / 2).min().unwrap_or(0);
+    let right = rows.iter().map(|r| r.right as i32).max().unwrap_or(0);
+    let lines = rows
+        .iter()
+        .map(|r| {
+            let at = (r.y + r.h / 2.0) as i32 - lh / 2 - top;
+            let line = match runeshape::row_value(db, gp, r) {
+                Some(v) => Line::small(prices::fmt_value(db, v, &cfg.display_currency), value_color(db, v)),
+                None if r.recipe.needs_trade() => Line::small("buscando…", GRAY),
+                None => Line::small("sem preço", GRAY),
+            };
+            line.at(at)
+        })
+        .collect();
+    (lines, right + 18, top)
+}
+
+/// Uma busca de gema de runeshape a cada tanto, em segundo plano: ~15 de 30 buscas a cada
+/// 5 min ficam livres para os itens em que você passa o mouse.
+const RUNESHAPE_EVERY: Duration = Duration::from_secs(20);
+
+fn spawn_trade(scfg: SharedCfg, shared: SharedDb, rs: SharedRs, rx: Receiver<TradeReq>, tx: Sender<TradeRes>) {
+    std::thread::spawn(move || {
+        let mut t = trade::Trade::new(scfg.read().unwrap().trade_cache_minutes);
+        // começa depois de uns segundos, para não competir com o primeiro hover
+        let mut bg_after = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut req = match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(r) => r,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= bg_after {
+                        // gema na tela do jogo esperando preço: vai mais rápido
+                        let hurry = rs.read().unwrap().has_wanted(&shared.read().unwrap().league, prices::now_secs());
+                        bg_after = Instant::now() + if hurry { Duration::from_secs(4) } else { RUNESHAPE_EVERY };
+                        if let Some(wait) = runeshape_job(&mut t, &scfg, &shared, &rs) {
+                            bg_after = Instant::now() + wait.max(Duration::from_secs(4));
+                        }
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            // só a busca mais recente importa
+            while let Ok(newer) = rx.try_recv() {
+                req = newer;
+            }
+            t.set_cache_minutes(scfg.read().unwrap().trade_cache_minutes);
+            let db = shared.read().unwrap().clone();
+            let (out, used) = run_queries(&mut t, &db, &req.queries);
+            match &out {
+                TradeOut::Prices { total, url, .. } => println!("[trade] {total} anúncios · {url}"),
+                TradeOut::Throttled(s) => println!("[trade] limite de requisições, aguardando {s} s"),
+                TradeOut::Error(e) => eprintln!("[trade] {e}"),
+            }
+            let _ = tx.send(TradeRes { key: req.key, out, used });
+        }
+    });
+}
+
+/// Busca o preço de uma gema de runeshape. Devolve quanto esperar se o trade pediu calma.
+fn runeshape_job(t: &mut trade::Trade, scfg: &SharedCfg, shared: &SharedDb, rs: &SharedRs) -> Option<Duration> {
+    let cfg = scfg.read().unwrap().clone();
+    let db = shared.read().unwrap().clone();
+    if !cfg.trade_enabled || db.items.is_empty() {
+        return None;
+    }
+    let now = prices::now_secs();
+    let recipe = rs.read().unwrap().next_job(&db.league, now)?;
+    // só a busca exata (nível 20 não pode cair para "qualquer nível")
+    let (_, q) = trade::build_gem_queries(&recipe.gem(), &cfg.trade_status).into_iter().next()?;
+    let out = t.run(&db.league, &q, &db);
+    let price = match &out {
+        TradeOut::Throttled(s) => return Some(Duration::from_secs(*s)),
+        TradeOut::Prices { total, .. } => runeshape::GemPrice { value: out.estimate(), listings: *total, at: now, error: false },
+        TradeOut::Error(e) => {
+            eprintln!("[runeshape] {}: {e}", recipe.key());
+            runeshape::GemPrice { value: None, listings: 0, at: now, error: true }
+        }
+    };
+    if cfg.debug {
+        println!("[runeshape] {} -> {:?}", recipe.key(), price.value);
+    }
+    let mut g = rs.write().unwrap();
+    g.set(&db.league, recipe.key(), price);
+    g.save();
+    None
+}
+
+fn run_queries(t: &mut trade::Trade, db: &PriceDb, queries: &[(usize, Value)]) -> (TradeOut, usize) {
+    let mut last = (TradeOut::Error("sem query".into()), 0);
+    for (n, q) in queries {
+        let out = t.run(&db.league, q, db);
+        let empty = matches!(&out, TradeOut::Prices { prices, .. } if prices.is_empty());
+        last = (out, *n);
+        if !empty {
+            break;
+        }
+    }
+    last
+}
+
+// ---------------- exibição ----------------
+
+fn value_color(db: &PriceDb, v: f64) -> u32 {
+    let div = db.rate("divine").map(|r| v * r).unwrap_or(v);
+    if div >= 1.0 {
+        GOLD
+    } else if div >= 0.1 {
+        GREEN
+    } else {
+        WHITE
+    }
+}
+
+fn price_text(db: &PriceDb, e: &PriceEntry, mul: f64, mode: &str) -> String {
+    let a = prices::fmt_value(db, e.min * mul, mode);
+    if e.max > e.min * 1.05 {
+        format!("{a} – {}", prices::fmt_value(db, e.max * mul, mode))
+    } else {
+        a
+    }
+}
+
+fn label_lines(cfg: &Config, db: &PriceDb, f: &Found) -> Vec<Line> {
+    let e = &f.entry;
+    let mode = cfg.display_currency.as_str();
+    let mut lines = vec![Line::big(price_text(db, e, 1.0, mode), value_color(db, e.min))];
+    if let Some(n) = f.stack {
+        lines.push(Line::small(
+            format!("x{n} = {}", price_text(db, e, n as f64, mode)),
+            value_color(db, e.min * n as f64),
+        ));
+    }
+    let mut info = format!("{} · {}", e.name, e.category);
+    if let Some(l) = e.listings {
+        if l < 5 {
+            info.push_str(&format!(" · só {l} anúncios"));
+        }
+    }
+    if !f.exact {
+        info.push_str(" · ~OCR");
+    }
+    lines.push(Line::small(info, GRAY));
+    lines
+}
+
+fn tier_color(tier: u32) -> u32 {
+    match tier {
+        1 => GOLD,
+        2 => GREEN,
+        _ => WHITE,
+    }
+}
+
+/// Primeira linha do rótulo quando já há resposta do trade.
+fn trade_head(db: &PriceDb, mode: &str, t: &TradeOut) -> Line {
+    match t {
+        TradeOut::Prices { prices, .. } => match t.estimate() {
+            Some(v) => Line::big(format!("≈ {}", prices::fmt_value(db, v, mode)), value_color(db, v)),
+            None if prices.is_empty() => Line::big("sem anúncios parecidos", GRAY),
+            None => Line::big("?", GRAY),
+        },
+        TradeOut::Throttled(s) => Line::big(format!("trade: limite, {s} s"), GRAY),
+        TradeOut::Error(_) => Line::big("trade: erro (ver log)", GRAY),
+    }
+}
+
+fn gem_lines(cfg: &Config, db: &PriceDb, g: &GemInfo, trade: Option<&TradeOut>, used: usize, searching: bool) -> Vec<Line> {
+    let mode = cfg.display_currency.as_str();
+    let head = match trade {
+        Some(t) => trade_head(db, mode, t),
+        None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
+        None if searching => Line::big("buscando no trade…", GRAY),
+        None => Line::big("…", GRAY),
+    };
+    let mut desc = g.name.clone();
+    if g.level > 0 {
+        desc.push_str(&format!(" · nível {}", g.level));
+    }
+    if g.quality > 0 {
+        desc.push_str(&format!(" · {}% qualidade", g.quality));
+    }
+    if g.corrupted {
+        desc.push_str(" · corrompida");
+    }
+    let mut info = String::from("Gema");
+    if let Some(TradeOut::Prices { prices, total, .. }) = trade {
+        info.push_str(&format!(" · {total} anúncios"));
+        if let Some(min) = prices.first() {
+            info.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
+        }
+        match used {
+            2 if g.quality > 0 => info.push_str(" · busca sem a qualidade"),
+            1 if g.level > 0 || g.quality > 0 => info.push_str(" · busca só pelo nome"),
+            _ => {}
+        }
+    }
+    if !g.exact {
+        info.push_str(" · ~OCR");
+    }
+    vec![head, Line::small(desc, WHITE), Line::small(info, GRAY)]
+}
+
+/// O que está no rótulo esperando o trade: item mágico/raro ou gema.
+enum Target {
+    Item(ItemInfo),
+    Gem(GemInfo),
+}
+
+impl Target {
+    fn lines(&self, cfg: &Config, db: &PriceDb, trade: Option<&TradeOut>, used: usize, searching: bool) -> Vec<Line> {
+        match self {
+            Target::Item(it) => item_lines(cfg, db, it, trade, used, searching),
+            Target::Gem(g) => gem_lines(cfg, db, g, trade, used, searching),
+        }
+    }
+
+    fn history_name(&self) -> String {
+        match self {
+            Target::Item(it) => format!("{} {}", it.rarity.label(), it.base),
+            Target::Gem(g) => {
+                let lv = if g.level > 0 { format!(" {}", g.level) } else { String::new() };
+                let q = if g.quality > 0 { format!("/{}%", g.quality) } else { String::new() };
+                format!("{}{lv}{q}{}", g.name, if g.corrupted { " corr." } else { "" })
+            }
+        }
+    }
+}
+
+fn item_lines(
+    cfg: &Config,
+    db: &PriceDb,
+    it: &ItemInfo,
+    trade: Option<&TradeOut>,
+    used: usize,
+    searching: bool,
+) -> Vec<Line> {
+    let mode = cfg.display_currency.as_str();
+    let top = it.top_mods(cfg.trade_top_mods);
+    let head = match trade {
+        Some(t) => trade_head(db, mode, t),
+        None if it.unidentified => Line::big("não identificado", GRAY),
+        None if top.is_empty() => Line::big("mods não reconhecidos", GRAY),
+        None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
+        None if searching => Line::big("buscando no trade…", GRAY),
+        None => Line::big("…", GRAY),
+    };
+    let mut lines = vec![head];
+    let mut info = format!("{} {}", it.rarity.label(), it.base);
+    if let Some(TradeOut::Prices { prices, total, .. }) = trade {
+        info.push_str(&format!(" · {total} anúncios"));
+        if let Some(min) = prices.first() {
+            info.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
+        }
+        if used > 0 && used < top.len() {
+            info.push_str(&format!(" · busca com {used} de {} mods", top.len()));
+        }
+    }
+    if it.corrupted {
+        info.push_str(" · corrompido");
+    }
+    lines.push(Line::small(info, GRAY));
+    for (i, m) in top.iter().enumerate() {
+        let approx = if m.approx { " ~" } else { "" };
+        let unused = used > 0 && i >= used && trade.is_some();
+        lines.push(Line::small(
+            format!("T{}/{}  {}{approx}{}", m.tier, m.ntiers, m.text, if unused { "  (fora da busca)" } else { "" }),
+            if unused { GRAY } else { tier_color(m.tier) },
+        ));
+    }
+    lines
+}
+
+struct Seen {
+    entry: PriceEntry,
+    stack: u32,
+}
+
+fn panel_lines(cfg: &Config, db: &PriceDb, hist: &[Seen], paused: bool) -> Vec<Line> {
+    let mut v: Vec<&Seen> = hist.iter().collect();
+    v.sort_by(|a, b| (b.entry.min * b.stack as f64).total_cmp(&(a.entry.min * a.stack as f64)));
+    let mode = cfg.display_currency.as_str();
+    let mut lines = vec![Line::small(
+        format!(
+            "Itens vistos{} · {} oculta · {} limpa",
+            if paused { " (PAUSADO)" } else { "" },
+            cfg.hotkey_panel,
+            cfg.hotkey_clear
+        ),
+        GRAY,
+    )];
+    if v.is_empty() {
+        lines.push(Line::small("passe o mouse nos itens…", GRAY));
+    }
+    for s in v.into_iter().take(cfg.panel_max_items) {
+        let total = s.entry.min * s.stack as f64;
+        let qty = if s.stack > 1 { format!(" x{}", s.stack) } else { String::new() };
+        lines.push(Line::small(
+            format!("{}   {}{}", prices::fmt_value(db, total, mode), s.entry.name, qty),
+            value_color(db, total),
+        ));
+    }
+    lines
+}
+
+fn remember(history: &mut Vec<Seen>, entry: PriceEntry, stack: u32) {
+    if let Some(s) = history.iter_mut().find(|s| s.entry.name == entry.name) {
+        s.entry = entry;
+        s.stack = stack;
+    } else {
+        history.push(Seen { entry, stack });
+    }
+}
+
+// ---------------- loop principal ----------------
+
+struct Key {
+    vk: i32,
+    down: bool,
+}
+
+impl Key {
+    fn new(name: &str) -> Option<Self> {
+        config::parse_hotkey(name).map(|vk| Self { vk, down: false })
+    }
+    /// true na transição solta -> apertada
+    fn pressed(&mut self) -> bool {
+        let now = unsafe { GetAsyncKeyState(self.vk) } as u16 & 0x8000 != 0;
+        let hit = now && !self.down;
+        self.down = now;
+        hit
+    }
+}
+
+fn dist(a: POINT, b: POINT) -> i32 {
+    (a.x - b.x).abs().max((a.y - b.y).abs())
+}
+
+/// Item mágico/raro em exibição, esperando (ou com) resultado do trade.
+struct ShownItem {
+    item: Target,
+    key: Option<String>,
+    trade: Option<TradeOut>,
+    used: usize,
+    queries: Vec<(usize, Value)>,
+    next_try: Instant,
+    in_flight: bool,
+}
+
+/// Texto do botão/menu de atualizar (None = nada a atualizar ou já atualizando).
+fn upd_button(st: &updater::State, rel: &Option<updater::Release>) -> Option<String> {
+    match (st, rel) {
+        (updater::State::Downloading(..) | updater::State::Installing(_), _) => None,
+        (_, Some(r)) => Some(format!("Atualizar para {}", r.version)),
+        _ => None,
+    }
+}
+
+fn launcher_status(
+    shared: &SharedDb,
+    rs: &SharedRs,
+    paused: bool,
+    ov: &Overlay,
+    upd: &updater::State,
+    upd_release: &Option<updater::Release>,
+) -> ui::Status {
+    let db = shared.read().unwrap().clone();
+    let (gems_done, gems_total) = rs.read().unwrap().progress(&db.league);
+    ui::Status {
+        paused,
+        league: db.league.clone(),
+        items: db.items.len(),
+        age_secs: db.age_secs(),
+        gems_done,
+        gems_total,
+        panel: ov.panel_visible,
+        runes: ov.runes_visible,
+        has_log: ui::LOG_PATH.get().is_some(),
+        update_label: match upd {
+            updater::State::Failed(e) if upd_release.is_some() => Some(format!("falha na atualização: {e}")),
+            st => updater::label(st),
+        },
+        update_button: upd_button(upd, upd_release),
+    }
+}
+
+struct Hotkeys {
+    toggle: Option<Key>,
+    panel: Option<Key>,
+    clear: Option<Key>,
+    runes: Option<Key>,
+}
+
+impl Hotkeys {
+    fn new(cfg: &Config) -> Self {
+        Self {
+            toggle: Key::new(&cfg.hotkey_toggle),
+            panel: Key::new(&cfg.hotkey_panel),
+            clear: Key::new(&cfg.hotkey_clear),
+            runes: Key::new(&cfg.hotkey_runeshape),
+        }
+    }
+}
+
+/// false se já existe outro overlay aberto.
+fn single_instance() -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        // o handle fica aberto até o processo terminar
+        let ok = CreateMutexW(None, true, windows::core::w!("Local\\poe2-hover-price")).is_ok();
+        ok && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Aberto com duplo clique: some com a janela do console e manda o texto para um arquivo de log.
+/// Aberto de um terminal: continua escrevendo nele.
+fn detach_console() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    unsafe {
+        let mut procs = [0u32; 4];
+        if GetConsoleProcessList(&mut procs) > 1 {
+            return;
+        }
+        let path = config::app_dir().join("poe2-hover-price.log");
+        let Ok(file) = std::fs::File::create(&path) else { return };
+        let _ = FreeConsole();
+        let h = HANDLE(file.into_raw_handle());
+        let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
+        let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+        let _ = ui::LOG_PATH.set(path);
+    }
+}
+
+fn run(mut cfg: Config) {
+    if !single_instance() {
+        ui::message("O poe2-hover-price já está aberto.\nProcure a moeda dourada na bandeja, perto do relógio.");
+        return;
+    }
+    detach_console();
+    println!("poe2-hover-price — passe o mouse num item no jogo (modo janela/sem bordas).");
+    println!(
+        "{} liga/desliga · {} histórico · {} limpa histórico · {} runeshapes · ícone na bandeja: configurações e Sair",
+        cfg.hotkey_toggle, cfg.hotkey_panel, cfg.hotkey_clear, cfg.hotkey_runeshape
+    );
+
+    let initial = prices::load_cache().unwrap_or_default();
+    if !initial.items.is_empty() {
+        println!("[preços] cache: {} itens, liga '{}'", initial.items.len(), initial.league);
+    }
+    let shared: SharedDb = Arc::new(RwLock::new(Arc::new(initial)));
+    let scfg: SharedCfg = Arc::new(RwLock::new(cfg.clone()));
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    spawn_refresher(scfg.clone(), shared.clone(), wake_rx);
+
+    let mods: SharedMods = Arc::new(RwLock::new(None));
+    {
+        let mods = mods.clone();
+        std::thread::spawn(move || {
+            let m = load_mods();
+            *mods.write().unwrap() = m;
+        });
+    }
+
+    let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+    let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+    spawn_worker(scfg.clone(), shared.clone(), mods.clone(), req_rx, res_tx);
+    let (trade_tx, trade_rx) = mpsc::channel::<TradeReq>();
+    let (tres_tx, tres_rx) = mpsc::channel::<TradeRes>();
+    let rs: SharedRs = Arc::new(RwLock::new(runeshape::GemPrices::load()));
+    spawn_trade(scfg.clone(), shared.clone(), rs.clone(), trade_rx, tres_tx);
+    let rows_active = Arc::new(AtomicBool::new(false));
+    let (rows_tx, rows_rx) = mpsc::channel::<Vec<runeshape::Row>>();
+    spawn_rows_scanner(scfg.clone(), rows_active.clone(), rows_tx);
+    let mut rows: Vec<runeshape::Row> = Vec::new();
+    let mut rows_missing = 0u32;
+    let mut rows_drawn = Instant::now();
+
+    // atualização automática (GitHub Releases)
+    let upd: updater::Shared = Default::default();
+    let (upd_tx, upd_rx) = mpsc::channel::<()>();
+    {
+        let scfg = scfg.clone();
+        updater::spawn_checker(upd.clone(), move || scfg.read().unwrap().update_mode != "off", upd_rx);
+    }
+    let mut upd_seen = updater::State::Idle;
+    let mut upd_release: Option<updater::Release> = None;
+    let mut upd_notified: Option<String> = None;
+    let mut upd_polled = Instant::now();
+    let mut upd_manual = false;
+
+    let mut ov = match Overlay::new() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("não consegui criar o overlay: {e}");
+            return;
+        }
+    };
+    let mut tray = match ui::Tray::new() {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("[bandeja] não consegui criar o ícone: {e}");
+            None
+        }
+    };
+
+    let mut keys = Hotkeys::new(&cfg);
+    let mut dwell = Duration::from_millis(cfg.dwell_ms);
+    let mut trade_dwell = Duration::from_millis(cfg.trade_dwell_ms);
+    let mut paused = false;
+    let mut history: Vec<Seen> = Vec::new();
+    let mut panel_dirty = true;
+    if cfg.panel_start_visible {
+        ov.show_panel(cfg.panel_x, cfg.panel_y);
+    }
+    let mut menu_state = None;
+    let mut status_sent = Instant::now();
+    if cfg.open_launcher {
+        ui::push_cmd(ui::Cmd::OpenSettings);
+    }
+    let mut runes_drawn: Option<Instant> = None;
+
+    let mut last_pos = POINT::default();
+    let mut last_move = Instant::now();
+    let mut seq: u64 = 0;
+    let mut scanned_seq: u64 = u64::MAX;
+    let mut in_flight = false;
+    let mut retry_at: Option<Instant> = None;
+    let mut tries: u8 = 0;
+    let mut anchor = POINT::default();
+    let mut focus_ok = false;
+    let mut focus_checked = Instant::now() - Duration::from_secs(1);
+    let mut shown: Option<ShownItem> = None;
+
+    loop {
+        Overlay::pump();
+
+        let mut toggle_pause = keys.toggle.as_mut().is_some_and(Key::pressed);
+        let mut toggle_panel = keys.panel.as_mut().is_some_and(Key::pressed);
+        let mut clear = keys.clear.as_mut().is_some_and(Key::pressed);
+        let mut toggle_runes = keys.runes.as_mut().is_some_and(Key::pressed);
+
+        for cmd in ui::take() {
+            match cmd {
+                ui::Cmd::TogglePause => toggle_pause = true,
+                ui::Cmd::TogglePanel => toggle_panel = true,
+                ui::Cmd::ClearHistory => clear = true,
+                ui::Cmd::ToggleRuneshapes => toggle_runes = true,
+                ui::Cmd::OpenSettings => {
+                    let league = shared.read().unwrap().league.clone();
+                    let icon = tray.as_ref().map(|t| t.icon()).unwrap_or_default();
+                    let st = launcher_status(&shared, &rs, paused, &ov, &upd_seen, &upd_release);
+                    ui::open_settings(&cfg, &[league], icon, st);
+                    status_sent = Instant::now();
+                }
+                ui::Cmd::Apply(new) => {
+                    let league_changed = new.league != cfg.league;
+                    cfg = new;
+                    *scfg.write().unwrap() = cfg.clone();
+                    keys = Hotkeys::new(&cfg);
+                    dwell = Duration::from_millis(cfg.dwell_ms);
+                    trade_dwell = Duration::from_millis(cfg.trade_dwell_ms);
+                    if league_changed {
+                        let _ = wake_tx.send(());
+                    }
+                    if ov.panel_visible {
+                        ov.show_panel(cfg.panel_x, cfg.panel_y);
+                    }
+                    runes_drawn = None;
+                    ov.hide_label();
+                    shown = None;
+                    scanned_seq = u64::MAX;
+                    panel_dirty = true;
+                    menu_state = None;
+                    println!("[config] nova configuração aplicada");
+                }
+                ui::Cmd::RefreshPrices => {
+                    let _ = wake_tx.send(());
+                }
+                ui::Cmd::OpenFolder => {
+                    let _ = std::process::Command::new("explorer").arg(config::app_dir()).spawn();
+                }
+                ui::Cmd::OpenLog => {
+                    if let Some(p) = ui::LOG_PATH.get() {
+                        let _ = std::process::Command::new("notepad").arg(p).spawn();
+                    }
+                }
+                ui::Cmd::ReaddTray => {
+                    if let Some(t) = &tray {
+                        t.add();
+                    }
+                }
+                ui::Cmd::Update => {
+                    let busy = matches!(updater::get(&upd), updater::State::Downloading(..) | updater::State::Installing(_));
+                    match (&upd_release, busy) {
+                        (Some(r), false) => updater::install(r.clone(), upd.clone()),
+                        (None, _) => {
+                            upd_manual = true;
+                            let _ = upd_tx.send(());
+                        }
+                        _ => {}
+                    }
+                }
+                ui::Cmd::CheckUpdate => {
+                    upd_manual = true;
+                    let _ = upd_tx.send(());
+                }
+                ui::Cmd::Quit => {
+                    println!("[overlay] encerrado pela bandeja");
+                    drop(tray.take());
+                    std::process::exit(0);
+                }
+            }
+        }
+
+        if toggle_pause {
+            paused = !paused;
+            println!("{}", if paused { "[overlay] pausado" } else { "[overlay] ativo" });
+            ov.hide_label();
+            panel_dirty = true;
+        }
+        if toggle_panel {
+            if ov.panel_visible {
+                ov.hide_panel();
+            } else {
+                ov.show_panel(cfg.panel_x, cfg.panel_y);
+                panel_dirty = true;
+            }
+        }
+        if clear {
+            history.clear();
+            panel_dirty = true;
+        }
+        let mut open_runes = false;
+        if toggle_runes {
+            if ov.runes_visible {
+                ov.hide_runes();
+            } else {
+                open_runes = true;
+            }
+        }
+        // painel de runeshapes: redesenha a cada 2 s, enquanto chegam preços de gemas
+        if open_runes || (ov.runes_visible && runes_drawn.map_or(true, |t| t.elapsed() > Duration::from_secs(2))) {
+            let db = shared.read().unwrap().clone();
+            let lines = {
+                let gp = rs.read().unwrap();
+                runeshape::panel_lines(&db, &gp, &cfg.display_currency, cfg.runeshape_max_items, &cfg.hotkey_runeshape, |v| {
+                    value_color(&db, v)
+                })
+            };
+            ov.show_runes(lines, cfg.runeshape_x, cfg.runeshape_y);
+            runes_drawn = Some(Instant::now());
+        }
+        if ui::settings_open()
+            && (status_sent.elapsed() > Duration::from_secs(1) || menu_state != Some((paused, ov.panel_visible, ov.runes_visible)))
+        {
+            ui::set_status(launcher_status(&shared, &rs, paused, &ov, &upd_seen, &upd_release));
+            status_sent = Instant::now();
+        }
+        if menu_state != Some((paused, ov.panel_visible, ov.runes_visible)) {
+            menu_state = Some((paused, ov.panel_visible, ov.runes_visible));
+            ui::set_menu_state(paused, ov.panel_visible, ov.runes_visible, &cfg);
+            if let Some(t) = tray.as_mut() {
+                t.set_paused(paused);
+            }
+        }
+
+        if upd_polled.elapsed() > Duration::from_millis(400) {
+            upd_polled = Instant::now();
+            let st = updater::get(&upd);
+            if st != upd_seen {
+                match &st {
+                    updater::State::Available(r) => {
+                        upd_release = Some(r.clone());
+                        if upd_notified.as_deref() != Some(r.version.as_str()) && cfg.update_mode != "auto" {
+                            upd_notified = Some(r.version.clone());
+                            if let Some(t) = &tray {
+                                t.notify(
+                                    &format!("poe2-hover-price {} disponível", r.version),
+                                    "Clique aqui para atualizar. Suas configurações são mantidas.",
+                                );
+                            }
+                        }
+                    }
+                    updater::State::UpToDate if upd_manual => {
+                        if let Some(t) = &tray {
+                            t.notify("poe2-hover-price", &format!("Você já tem a versão mais nova ({}).", updater::VERSION));
+                        }
+                    }
+                    updater::State::Failed(e) if upd_manual || upd_release.is_some() => {
+                        if let Some(t) = &tray {
+                            t.notify("Não consegui atualizar", e);
+                        }
+                    }
+                    _ => {}
+                }
+                if !matches!(st, updater::State::Checking | updater::State::Idle) {
+                    upd_manual = false;
+                }
+                ui::set_update_menu(upd_button(&st, &upd_release));
+                upd_seen = st;
+                status_sent = Instant::now() - Duration::from_secs(5);
+            }
+            // modo automático: instala quando o jogo não está em foco
+            if cfg.update_mode == "auto" && matches!(upd_seen, updater::State::Available(_)) && !win::game_focused() {
+                if let Some(r) = upd_release.clone() {
+                    updater::install(r, upd.clone());
+                    upd_seen = updater::State::Downloading(upd_release.clone().unwrap(), 0);
+                }
+            }
+        }
+
+        if focus_checked.elapsed() > Duration::from_millis(250) {
+            focus_ok = !cfg.require_game_focus || win::game_focused();
+            focus_checked = Instant::now();
+            rows_active.store(focus_ok && !paused, Ordering::Relaxed);
+        }
+
+        // Janela de runeshapes do jogo: preço ao lado de cada linha
+        let mut rows_changed = false;
+        while let Ok(found) = rows_rx.try_recv() {
+            if found.is_empty() {
+                // o tooltip do mouse pode cobrir a janela por um instante: só some na 2ª falta
+                rows_missing += 1;
+                if rows_missing >= 2 && !rows.is_empty() {
+                    rows.clear();
+                    rows_changed = true;
+                }
+            } else {
+                rows_missing = 0;
+                rows = found;
+                rows_changed = true;
+                let gems: Vec<String> = rows.iter().filter(|r| r.recipe.needs_trade()).map(|r| r.recipe.key()).collect();
+                rs.write().unwrap().wanted = gems;
+            }
+        }
+        if paused || !focus_ok {
+            if !rows.is_empty() {
+                rows.clear();
+                rows_changed = true;
+            }
+        }
+        if rows.is_empty() {
+            ov.hide_rows();
+        } else if rows_changed || rows_drawn.elapsed() > Duration::from_secs(2) {
+            let db = shared.read().unwrap().clone();
+            let (lines, x, y) = row_lines(&cfg, &db, &rs.read().unwrap(), &rows);
+            ov.show_rows(lines, x, y);
+            rows_drawn = Instant::now();
+        }
+
+        let mut pos = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pos);
+        }
+        if dist(pos, last_pos) > 3 {
+            last_pos = pos;
+            last_move = Instant::now();
+            seq += 1;
+            retry_at = None;
+            tries = 0;
+        }
+        if ov.label_visible && dist(pos, anchor) > cfg.hide_distance {
+            ov.hide_label();
+        }
+        if paused || !focus_ok {
+            ov.hide_label();
+        }
+        if !ov.label_visible && shown.as_ref().is_some_and(|s| !s.in_flight) {
+            shown = None;
+        }
+
+        // Resultados do OCR
+        while let Ok(res) = res_rx.try_recv() {
+            in_flight = false;
+            if res.seq != seq || paused || !focus_ok {
+                continue; // mouse já saiu dali
+            }
+            let db = shared.read().unwrap().clone();
+            let label_at = (pos.x + cfg.label_offset_x, pos.y + cfg.label_offset_y);
+            let mut target: Option<(Target, Vec<(usize, Value)>)> = None;
+            match res.det {
+                Some(Detection::Priced(f)) => {
+                    if cfg.debug {
+                        println!("[achou] '{}' -> {} ({} ms)", f.ocr_text, f.entry.name, res.ms);
+                    }
+                    anchor = pos;
+                    shown = None;
+                    ov.show_label(label_lines(&cfg, &db, &f), label_at.0, label_at.1);
+                    remember(&mut history, f.entry, f.stack.unwrap_or(1));
+                    panel_dirty = true;
+                }
+                Some(Detection::Item(it)) => {
+                    if cfg.debug {
+                        println!("[item] {} {} · {} mods ({} ms)", it.rarity.label(), it.base, it.mods.len(), res.ms);
+                        for m in &it.mods {
+                            println!("    T{}/{} {}{}", m.tier, m.ntiers, m.text, if m.approx { " ~" } else { "" });
+                        }
+                    }
+                    let queries = if cfg.trade_enabled && !it.unidentified {
+                        trade::build_queries(&it, cfg.trade_top_mods, &cfg.trade_status)
+                    } else {
+                        Vec::new()
+                    };
+                    target = Some((Target::Item(it), queries));
+                }
+                Some(Detection::Gem(g)) => {
+                    if cfg.debug {
+                        println!("[gema] {} nível {} qualidade {} corrompida {} ({} ms)", g.name, g.level, g.quality, g.corrupted, res.ms);
+                    }
+                    let queries =
+                        if cfg.trade_enabled { trade::build_gem_queries(&g, &cfg.trade_status) } else { Vec::new() };
+                    target = Some((Target::Gem(g), queries));
+                }
+                None => {
+                    ov.hide_label();
+                    // o tooltip pode ter aparecido depois da captura: tenta de novo
+                    if tries < 2 {
+                        retry_at = Some(Instant::now() + Duration::from_millis(300));
+                        scanned_seq = u64::MAX;
+                    }
+                    if cfg.debug {
+                        println!("[nada] ({} ms)", res.ms);
+                    }
+                }
+            }
+            if let Some((t, queries)) = target {
+                anchor = pos;
+                let key = queries.first().map(|(_, q)| q.to_string());
+                // mesmo item de antes: mantém o resultado do trade
+                let prev = shown.as_ref().filter(|s| s.key.is_some() && s.key == key);
+                let keep = prev.and_then(|s| s.trade.clone());
+                let used = prev.map_or(0, |s| s.used);
+                let searching = !queries.is_empty() && keep.is_none();
+                ov.show_label(t.lines(&cfg, &db, keep.as_ref(), used, searching), label_at.0, label_at.1);
+                shown = Some(ShownItem {
+                    item: t,
+                    key,
+                    queries,
+                    used,
+                    trade: keep,
+                    next_try: Instant::now() + trade_dwell,
+                    in_flight: false,
+                });
+            }
+        }
+
+        // Dispara a busca no trade se o mouse continua no item
+        if let Some(s) = shown.as_mut() {
+            if ov.label_visible
+                && !s.in_flight
+                && !matches!(s.trade, Some(TradeOut::Prices { .. }) | Some(TradeOut::Error(_)))
+                && Instant::now() >= s.next_try
+            {
+                if let Some(key) = s.key.clone() {
+                    if trade_tx.send(TradeReq { key, queries: s.queries.clone() }).is_ok() {
+                        s.in_flight = true;
+                    }
+                }
+            }
+        }
+
+        // Resultados do trade
+        while let Ok(tr) = tres_rx.try_recv() {
+            let db = shared.read().unwrap().clone();
+            let Some(s) = shown.as_mut() else { continue };
+            if s.key.as_deref() != Some(tr.key.as_str()) {
+                continue;
+            }
+            s.in_flight = false;
+            if let TradeOut::Throttled(secs) = tr.out {
+                s.next_try = Instant::now() + Duration::from_secs(secs);
+            }
+            if let Some(v) = tr.out.estimate() {
+                let total = if let TradeOut::Prices { total, .. } = &tr.out { *total } else { 0 };
+                remember(
+                    &mut history,
+                    PriceEntry {
+                        name: s.item.history_name(),
+                        category: "trade".into(),
+                        min: v,
+                        max: v,
+                        listings: Some(total),
+                    },
+                    1,
+                );
+                panel_dirty = true;
+            }
+            s.trade = Some(tr.out);
+            s.used = tr.used;
+            if ov.label_visible {
+                let lines = s.item.lines(&cfg, &db, s.trade.as_ref(), s.used, false);
+                ov.show_label(lines, anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
+            } else {
+                shown = None;
+            }
+        }
+
+        // Pede leitura quando o mouse está parado
+        let retry_ready = retry_at.map_or(true, |t| Instant::now() >= t);
+        if !paused
+            && focus_ok
+            && !in_flight
+            && scanned_seq != seq
+            && last_move.elapsed() >= dwell
+            && retry_ready
+            && !shared.read().unwrap().items.is_empty()
+        {
+            let rect = scan_rect(&cfg, pos);
+            if req_tx.send(ScanReq { seq, rect, cursor: pos }).is_ok() {
+                in_flight = true;
+                scanned_seq = seq;
+                tries += 1;
+            }
+        }
+
+        if panel_dirty && ov.panel_visible {
+            let db = shared.read().unwrap().clone();
+            ov.set_panel(panel_lines(&cfg, &db, &history, paused), cfg.panel_x, cfg.panel_y);
+            panel_dirty = false;
+        }
+
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+// ---------------- modos de teste ----------------
+
+fn cli_lookup(cfg: &Config, text: &str) {
+    let db = load_db_blocking(cfg);
+    match matcher::lookup(&db, text) {
+        Some((e, exact, d)) => println!(
+            "'{text}' -> {} [{}] = {} ({}, distância {d})",
+            e.name,
+            e.category,
+            price_text(&db, &e, 1.0, &cfg.display_currency),
+            if exact { "exato" } else { "aproximado" }
+        ),
+        None => println!("'{text}' -> não encontrado ({} itens no banco)", db.items.len()),
+    }
+}
+
+fn print_analysis(cfg: &Config, db: &PriceDb, a: &Analysis, ms: u128) {
+    println!("{} linhas em {ms} ms:", a.lines.len());
+    for l in &a.lines {
+        println!("  [{:>4.0},{:>4.0}] {}", l.x, l.y, l.text);
+    }
+    match &a.det {
+        Some(Detection::Priced(f)) => {
+            let lines = label_lines(cfg, db, f);
+            println!("=> {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
+        }
+        Some(Detection::Item(it)) => {
+            println!("=> {} {} (nome: {:?})", it.rarity.label(), it.base, it.name);
+            for m in &it.mods {
+                println!(
+                    "   T{}/{} {} {}{}  [trade: {}]",
+                    m.tier,
+                    m.ntiers,
+                    if m.prefix { "prefixo" } else { "sufixo " },
+                    m.text,
+                    if m.approx { " ~aprox" } else { "" },
+                    m.trade_id.as_deref().unwrap_or("-")
+                );
+            }
+            let top = it.top_mods(cfg.trade_top_mods);
+            println!("   top {}: {}", top.len(), top.iter().map(|m| format!("T{} {}", m.tier, m.text)).collect::<Vec<_>>().join(" | "));
+            if cfg.trade_enabled && !it.unidentified {
+                let queries = trade::build_queries(it, cfg.trade_top_mods, &cfg.trade_status);
+                if !queries.is_empty() {
+                    let mut t = trade::Trade::new(cfg.trade_cache_minutes);
+                    let (out, used) = run_queries(&mut t, db, &queries);
+                    if let TradeOut::Prices { url, total, .. } = &out {
+                        println!("   busca com {used} mods: {total} anúncios · {url}");
+                    }
+                    let lines = item_lines(cfg, db, it, Some(&out), used, false);
+                    println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
+                }
+            }
+        }
+        Some(Detection::Gem(g)) => {
+            println!(
+                "=> gema {} · nível {} · qualidade {}% · corrompida: {}{}",
+                g.name,
+                g.level,
+                g.quality,
+                if g.corrupted { "sim" } else { "não" },
+                if g.exact { "" } else { " (nome aproximado)" }
+            );
+            if cfg.trade_enabled {
+                let queries = trade::build_gem_queries(g, &cfg.trade_status);
+                let mut t = trade::Trade::new(cfg.trade_cache_minutes);
+                let (out, used) = run_queries(&mut t, db, &queries);
+                if let TradeOut::Prices { url, total, .. } = &out {
+                    let what = match used {
+                        3 => "nível + qualidade",
+                        2 => "nível",
+                        _ => "só nome",
+                    };
+                    println!("   busca ({what}): {total} anúncios · {url}");
+                }
+                let lines = gem_lines(cfg, db, g, Some(&out), used, false);
+                println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
+            }
+        }
+        None => println!("=> nenhum item reconhecido perto do mouse"),
+    }
+    let p = config::app_dir().join("debug_capture.bmp");
+    if win::save_bmp(&p, &a.img, a.w, a.h).is_ok() {
+        println!("imagem enviada ao OCR salva em {}", p.display());
+    }
+}
+
+fn init_ocr(cfg: &Config) -> Option<(PriceDb, Option<Arc<ModIndex>>, ocr::Ocr)> {
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let db = load_db_blocking(cfg);
+    let mods = load_mods();
+    match ocr::Ocr::new(&cfg.ocr_language) {
+        Ok(e) => {
+            println!("OCR: {}", e.lang);
+            Some((db, mods, e))
+        }
+        Err(e) => {
+            eprintln!("[ocr] {e}");
+            None
+        }
+    }
+}
+
+/// Testa a leitura da janela de runeshapes num print da tela inteira.
+fn cli_runeshape_file(cfg: &Config, args: &[String]) {
+    let Some(path) = args.first() else {
+        return eprintln!("uso: --runeshape-file <print da tela inteira>");
+    };
+    let Some((db, _, engine)) = init_ocr(cfg) else { return };
+    let (img, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let (x, y, cw, ch) = rows_rect(m);
+    let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        let start = ((row * w + x) * 4) as usize;
+        crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
+    }
+    let t = Instant::now();
+    let rows = scan_rows(cfg, &engine, (x, y, cw, ch), Some(crop));
+    println!("área {x},{y} {cw}x{ch} · {} linhas de runeshape em {} ms", rows.len(), t.elapsed().as_millis());
+    let gp = runeshape::GemPrices::load();
+    let (lines, lx, ly) = row_lines(cfg, &db, &gp, &rows);
+    for (r, l) in rows.iter().zip(&lines) {
+        println!("  y={:>4.0} fim x={:>4.0}  {}x {}  ->  {}", r.y, r.right, r.qty, r.recipe.key(), l.text);
+    }
+    println!("coluna de preços em x={lx}, y={ly}");
+}
+
+fn cli_ocr_test(cfg: &Config, secs: u64) {
+    let Some((db, mods, engine)) = init_ocr(cfg) else { return };
+    println!("Coloque o mouse sobre o item; lendo em {secs} s...");
+    std::thread::sleep(Duration::from_secs(secs));
+    let mut pos = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pos);
+    }
+    let rect = scan_rect(cfg, pos);
+    println!("área {:?}, mouse {},{}", rect, pos.x, pos.y);
+    let t = Instant::now();
+    match scan(cfg, &engine, &db, mods.as_deref(), rect, pos) {
+        Ok(a) => print_analysis(cfg, &db, &a, t.elapsed().as_millis()),
+        Err(e) => eprintln!("erro: {e}"),
+    }
+}
+
+fn cli_ocr_file(cfg: &Config, args: &[String]) {
+    let Some(path) = args.first() else {
+        return eprintln!("uso: --ocr-file <imagem> [x y]");
+    };
+    let Some((db, mods, engine)) = init_ocr(cfg) else { return };
+    let (img, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let cx = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(w as f32 / 2.0);
+    let cy = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(h as f32 / 2.0);
+    println!("imagem {w}x{h}, mouse em {cx},{cy}");
+    let t = Instant::now();
+    match analyze(cfg, &engine, &db, mods.as_deref(), img, w, h, cx, cy) {
+        Ok(a) => print_analysis(cfg, &db, &a, t.elapsed().as_millis()),
+        Err(e) => eprintln!("erro: {e}"),
+    }
+}

@@ -1,0 +1,270 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// "auto" = liga temporária atual (primeira da lista do poe.ninja)
+    pub league: String,
+    /// auto | divine | exalted | chaos
+    pub display_currency: String,
+    /// Tempo com o mouse parado antes de ler o tooltip
+    pub dwell_ms: u64,
+    /// Largura da área capturada em volta do mouse (px)
+    pub capture_width: i32,
+    /// Altura da área capturada; 0 = altura inteira do monitor
+    pub capture_height: i32,
+    pub ocr_language: String,
+    pub ocr_preprocess: bool,
+    pub ocr_scale: f32,
+    pub require_game_focus: bool,
+    pub refresh_minutes: u64,
+    pub label_offset_x: i32,
+    pub label_offset_y: i32,
+    pub hide_distance: i32,
+    pub max_match_distance: i32,
+    pub panel_x: i32,
+    pub panel_y: i32,
+    pub panel_max_items: usize,
+    pub panel_start_visible: bool,
+    pub hotkey_toggle: String,
+    pub hotkey_panel: String,
+    pub hotkey_clear: String,
+    /// painel com o valor de todas as recompensas de runeshape
+    pub hotkey_runeshape: String,
+    /// < 0 = distância da borda direita do monitor principal
+    pub runeshape_x: i32,
+    pub runeshape_y: i32,
+    pub runeshape_max_items: usize,
+    /// lê a janela "Runeshape Combinations" do jogo e põe o preço ao lado de cada linha
+    pub runeshape_auto: bool,
+    /// abre o launcher (janela de configurações) quando o programa inicia
+    pub open_launcher: bool,
+    /// atualizações: "ask" (avisa), "auto" (instala sozinho fora do jogo) ou "off"
+    pub update_mode: String,
+    pub trade_enabled: bool,
+    pub trade_top_mods: usize,
+    pub trade_status: String,
+    pub trade_dwell_ms: u64,
+    pub trade_cache_minutes: u64,
+    pub debug: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            league: "auto".into(),
+            display_currency: "auto".into(),
+            dwell_ms: 150,
+            capture_width: 1100,
+            capture_height: 0,
+            ocr_language: "en-US".into(),
+            ocr_preprocess: true,
+            ocr_scale: 1.0,
+            require_game_focus: true,
+            refresh_minutes: 30,
+            label_offset_x: 24,
+            label_offset_y: 24,
+            hide_distance: 30,
+            max_match_distance: 900,
+            panel_x: 20,
+            panel_y: 200,
+            panel_max_items: 15,
+            panel_start_visible: false,
+            hotkey_toggle: "F8".into(),
+            hotkey_panel: "F7".into(),
+            hotkey_clear: "F6".into(),
+            hotkey_runeshape: "F9".into(),
+            runeshape_x: -20,
+            runeshape_y: 120,
+            runeshape_max_items: 25,
+            runeshape_auto: true,
+            open_launcher: true,
+            update_mode: "ask".into(),
+            trade_enabled: true,
+            trade_top_mods: 3,
+            trade_status: "online".into(),
+            trade_dwell_ms: 400,
+            trade_cache_minutes: 15,
+            debug: false,
+        }
+    }
+}
+
+/// Arquivo config.toml com comentários e os valores de `c`.
+pub fn render(c: &Config) -> String {
+    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
+    format!(
+        r#"# poe2-hover-price - configuração
+# Também dá para editar pela janela de configurações (ícone na bandeja).
+# Apague este arquivo para voltar aos padrões.
+
+# Liga do poe.ninja. "auto" = liga temporária atual. Ex.: "Standard"
+league = {league}
+
+# Moeda exibida: auto | divine | exalted | chaos
+# auto = divine se valer >= 1 div, senão exalted
+display_currency = {display_currency}
+
+# Milissegundos com o mouse parado antes de ler o tooltip
+dwell_ms = {dwell_ms}
+
+# Área capturada em volta do mouse para achar o tooltip (pixels físicos)
+capture_width = {capture_width}
+capture_height = {capture_height}          # 0 = altura inteira do monitor
+
+# OCR do Windows. Se o pacote en-US não estiver instalado, usa o idioma do Windows.
+ocr_language = {ocr_language}
+ocr_preprocess = {ocr_preprocess}       # escala de cinza + inverte cores (ajuda o OCR)
+ocr_scale = {ocr_scale:?}             # 1.5 ou 2.0 ajudam em 1080p, mas deixam mais lento
+
+# Só lê a tela quando o Path of Exile está em foco
+require_game_focus = {require_game_focus}
+
+# Atualização dos preços (minutos)
+refresh_minutes = {refresh_minutes}
+
+# Posição do preço em relação ao mouse
+label_offset_x = {label_offset_x}
+label_offset_y = {label_offset_y}
+hide_distance = {hide_distance}          # some quando o mouse anda mais que isso
+max_match_distance = {max_match_distance}    # ignora nomes reconhecidos longe demais do mouse
+
+# Painel de histórico (ritual, expedição, stash): itens vistos ordenados por valor
+panel_x = {panel_x}
+panel_y = {panel_y}
+panel_max_items = {panel_max_items}
+panel_start_visible = {panel_start_visible}
+
+# Atalhos (F1..F24)
+hotkey_toggle = {hotkey_toggle}        # liga/desliga o overlay
+hotkey_panel = {hotkey_panel}         # mostra/oculta o painel de histórico
+hotkey_clear = {hotkey_clear}         # limpa o histórico
+
+# Painel de runeshapes da expedição: valor de todas as recompensas, sem passar o mouse.
+# Moedas, runas e ligas vêm do poe.ninja; gemas são buscadas aos poucos no trade.
+hotkey_runeshape = {hotkey_runeshape}     # mostra/oculta o painel
+runeshape_x = {runeshape_x}            # negativo = distância da borda direita da tela
+runeshape_y = {runeshape_y}
+runeshape_max_items = {runeshape_max_items}
+# Com a janela "Runeshape Combinations" aberta, mostra o preço ao lado de cada linha.
+# Lê o lado esquerdo da tela ~1x por segundo enquanto o jogo está em foco.
+runeshape_auto = {runeshape_auto}
+
+# Abre a janela do launcher ao iniciar (depois ela fica no ícone da bandeja)
+open_launcher = {open_launcher}
+
+# Atualizações pelo GitHub: "ask" = avisa na bandeja, "auto" = instala sozinho
+# (só com o jogo fora de foco), "off" = não procura
+update_mode = {update_mode}
+
+# Itens mágicos e raros: lê os mods, calcula o tier de cada um e busca no trade
+# oficial itens da mesma base com os N mods de melhor tier (valor >= mínimo do tier).
+# O trade permite ~30 buscas a cada 5 min; buscas repetidas usam cache.
+trade_enabled = {trade_enabled}
+trade_top_mods = {trade_top_mods}
+trade_status = {trade_status}     # online | securable (só compra instantânea) | any
+trade_dwell_ms = {trade_dwell_ms}        # tempo extra parado no item antes de buscar no trade
+trade_cache_minutes = {trade_cache_minutes}
+
+# Log detalhado (linhas lidas pelo OCR); o --ocr-test salva debug_capture.bmp
+debug = {debug}
+"#,
+        league = q(&c.league),
+        display_currency = q(&c.display_currency),
+        dwell_ms = c.dwell_ms,
+        capture_width = c.capture_width,
+        capture_height = c.capture_height,
+        ocr_language = q(&c.ocr_language),
+        ocr_preprocess = c.ocr_preprocess,
+        ocr_scale = c.ocr_scale,
+        require_game_focus = c.require_game_focus,
+        refresh_minutes = c.refresh_minutes,
+        label_offset_x = c.label_offset_x,
+        label_offset_y = c.label_offset_y,
+        hide_distance = c.hide_distance,
+        max_match_distance = c.max_match_distance,
+        panel_x = c.panel_x,
+        panel_y = c.panel_y,
+        panel_max_items = c.panel_max_items,
+        panel_start_visible = c.panel_start_visible,
+        hotkey_toggle = q(&c.hotkey_toggle),
+        hotkey_panel = q(&c.hotkey_panel),
+        hotkey_clear = q(&c.hotkey_clear),
+        hotkey_runeshape = q(&c.hotkey_runeshape),
+        runeshape_x = c.runeshape_x,
+        runeshape_y = c.runeshape_y,
+        runeshape_max_items = c.runeshape_max_items,
+        runeshape_auto = c.runeshape_auto,
+        open_launcher = c.open_launcher,
+        update_mode = q(&c.update_mode),
+        trade_enabled = c.trade_enabled,
+        trade_top_mods = c.trade_top_mods,
+        trade_status = q(&c.trade_status),
+        trade_dwell_ms = c.trade_dwell_ms,
+        trade_cache_minutes = c.trade_cache_minutes,
+        debug = c.debug,
+    )
+}
+
+pub fn path() -> PathBuf {
+    app_dir().join("config.toml")
+}
+
+pub fn save(c: &Config) -> std::io::Result<()> {
+    std::fs::write(path(), render(c))
+}
+
+pub fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn load() -> Config {
+    let path = path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match toml::from_str::<Config>(&text) {
+            Ok(cfg) => {
+                // arquivo de uma versão anterior: acrescenta as opções novas (com comentários)
+                let have: Vec<String> = toml::from_str::<toml::Table>(&text).map(|t| t.keys().cloned().collect()).unwrap_or_default();
+                let all = serde_json::to_value(&cfg).ok().and_then(|v| v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>())).unwrap_or_default();
+                if all.iter().any(|k| !have.contains(k)) {
+                    match save(&cfg) {
+                        Ok(()) => println!("[config] opções novas acrescentadas em {}", path.display()),
+                        Err(e) => eprintln!("[config] não consegui atualizar {}: {e}", path.display()),
+                    }
+                }
+                cfg
+            }
+            Err(e) => {
+                eprintln!("[config] erro em {}: {e}. Usando padrões.", path.display());
+                Config::default()
+            }
+        },
+        Err(_) => {
+            if let Err(e) = save(&Config::default()) {
+                eprintln!("[config] não consegui criar {}: {e}", path.display());
+            } else {
+                println!("[config] criado {}", path.display());
+            }
+            Config::default()
+        }
+    }
+}
+
+/// "F1".."F24" ou "0x7B" -> código de tecla virtual
+pub fn parse_hotkey(s: &str) -> Option<i32> {
+    let s = s.trim().to_ascii_uppercase();
+    if let Some(hex) = s.strip_prefix("0X") {
+        return i32::from_str_radix(hex, 16).ok();
+    }
+    if let Some(n) = s.strip_prefix('F') {
+        let n: i32 = n.parse().ok()?;
+        if (1..=24).contains(&n) {
+            return Some(0x70 + n - 1);
+        }
+    }
+    None
+}

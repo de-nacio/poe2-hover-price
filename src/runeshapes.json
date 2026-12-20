@@ -1,0 +1,3190 @@
+[
+{
+"group": "Currency",
+"name": "5x Random Currency",
+"level": null,
+"runes": [
+"Adaptive",
+"Opulent",
+"Death",
+"Tempest",
+"Tidal"
+]
+},
+{
+"group": "Currency",
+"name": "Aldur's Saga",
+"level": null,
+"runes": [
+"Wisdom",
+"Vision",
+"Life",
+"Ward",
+"Power",
+"Arcane",
+"Time"
+]
+},
+{
+"group": "Currency",
+"name": "Arcanist's Etcher",
+"level": null,
+"runes": [
+"Lightning",
+"Arcane"
+]
+},
+{
+"group": "Currency",
+"name": "Armourer's Scrap",
+"level": null,
+"runes": [
+"Cold",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Artificer's Orb",
+"level": null,
+"runes": [
+"Arcane",
+"Tempest"
+]
+},
+{
+"group": "Currency",
+"name": "Blacksmith's Whetstone",
+"level": null,
+"runes": [
+"Fire",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Blazing Flux",
+"level": null,
+"runes": [
+"Fire",
+"Earth",
+"Prismatic",
+"Soul",
+"Rage",
+"Rebirth"
+]
+},
+{
+"group": "Currency",
+"name": "Chaos Orb",
+"level": null,
+"runes": [
+"Adaptive",
+"Tidal",
+"Bloodletting"
+]
+},
+{
+"group": "Currency",
+"name": "Chilling Flux",
+"level": null,
+"runes": [
+"Cold",
+"Cyclonic",
+"Prismatic",
+"Death",
+"Tidal",
+"Moon"
+]
+},
+{
+"group": "Currency",
+"name": "Crackling Flux",
+"level": null,
+"runes": [
+"Lightning",
+"Celestial",
+"Prismatic",
+"Electrocuting",
+"Oath",
+"Tempest"
+]
+},
+{
+"group": "Currency",
+"name": "Divine Orb",
+"level": null,
+"runes": [
+"Death",
+"Soul",
+"Power",
+"Life"
+]
+},
+{
+"group": "Currency",
+"name": "Exalted Orb",
+"level": null,
+"runes": [
+"Adaptive",
+"Protective"
+]
+},
+{
+"group": "Currency",
+"name": "Gemcutter's Prism",
+"level": null,
+"runes": [
+"Sky",
+"Celestial"
+]
+},
+{
+"group": "Currency",
+"name": "Glassblower's Bauble",
+"level": null,
+"runes": [
+"Earth",
+"Celestial"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Chaos Orb",
+"level": null,
+"runes": [
+"Oath",
+"Electrocuting",
+"Rage",
+"Volcanic"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Exalted Orb",
+"level": null,
+"runes": [
+"Oath",
+"Arcane",
+"Bond",
+"Prismatic"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Exalted Orb (Level 20)",
+"level": null,
+"runes": [
+"Oath",
+"Arcane",
+"Bond",
+"Electrocuting",
+"Opulent",
+"Prismatic"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Jeweller's Orb",
+"level": null,
+"runes": [
+"Prismatic",
+"Oath",
+"Adaptive",
+"Cyclonic"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Orb of Augmentation",
+"level": null,
+"runes": [
+"Momentum",
+"Life",
+"Tempest"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Orb of Transmutation",
+"level": null,
+"runes": [
+"Momentum",
+"Life",
+"Cold"
+]
+},
+{
+"group": "Currency",
+"name": "Greater Regal Orb",
+"level": null,
+"runes": [
+"Oath",
+"Cyclonic",
+"Life",
+"Moon"
+]
+},
+{
+"group": "Currency",
+"name": "Hinekora's Lock",
+"level": null,
+"runes": [
+"Opulent",
+"Power",
+"Ward",
+"Rebirth",
+"Bond",
+"Life",
+"Time",
+"Death",
+"Bond"
+]
+},
+{
+"group": "Currency",
+"name": "Krillson's Bay Key",
+"level": null,
+"runes": [
+"Power",
+"Power",
+"Power",
+"Power",
+"Power",
+"Power",
+"Power",
+"Power",
+"Power",
+"Power"
+]
+},
+{
+"group": "Currency",
+"name": "Lesser Jeweller's Orb",
+"level": null,
+"runes": [
+"Prismatic",
+"Arcane",
+"Cyclonic"
+]
+},
+{
+"group": "Currency",
+"name": "Medved's Saga",
+"level": null,
+"runes": [
+"Rage",
+"Vision",
+"Bloodletting",
+"Moon",
+"Time",
+"Wisdom"
+]
+},
+{
+"group": "Currency",
+"name": "Mirror of Kalandra",
+"level": null,
+"runes": [
+"Power",
+"Opulent",
+"Time",
+"Oath",
+"Death",
+"Soul",
+"Bond",
+"Earth",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Olroth's Saga",
+"level": null,
+"runes": [
+"Tempest",
+"Vision",
+"Time",
+"Celestial",
+"Wisdom",
+"Power"
+]
+},
+{
+"group": "Currency",
+"name": "Orb of Alchemy",
+"level": null,
+"runes": [
+"Adaptive",
+"Rebirth",
+"Prismatic"
+]
+},
+{
+"group": "Currency",
+"name": "Orb of Annulment",
+"level": null,
+"runes": [
+"Cyclonic",
+"Momentum",
+"Rebirth",
+"Time",
+"Moon",
+"Vision"
+]
+},
+{
+"group": "Currency",
+"name": "Orb of Augmentation",
+"level": null,
+"runes": [
+"Tempest",
+"Lightning"
+]
+},
+{
+"group": "Currency",
+"name": "Orb of Chance",
+"level": null,
+"runes": [
+"Celestial",
+"Time",
+"Rage",
+"Bloodletting",
+"Rebirth"
+]
+},
+{
+"group": "Currency",
+"name": "Orb of Transmutation",
+"level": null,
+"runes": [
+"Tempest",
+"Cold"
+]
+},
+{
+"group": "Currency",
+"name": "Perfect Chaos Orb",
+"level": null,
+"runes": [
+"Adaptive",
+"Celestial",
+"Oath",
+"Power",
+"Opulent",
+"Celestial"
+]
+},
+{
+"group": "Currency",
+"name": "Perfect Exalted Orb",
+"level": null,
+"runes": [
+"Adaptive",
+"Life",
+"Earth",
+"Power",
+"Opulent",
+"Oath"
+]
+},
+{
+"group": "Currency",
+"name": "Perfect Flux",
+"level": null,
+"runes": [
+"Wisdom",
+"Opulent",
+"Oath",
+"Life",
+"Power",
+"Time",
+"Celestial",
+"Lightning"
+]
+},
+{
+"group": "Currency",
+"name": "Perfect Jeweller's Orb",
+"level": null,
+"runes": [
+"Prismatic",
+"Adaptive",
+"Death",
+"Life",
+"Volcanic"
+]
+},
+{
+"group": "Currency",
+"name": "Perfect Regal Orb",
+"level": null,
+"runes": [
+"Tempest",
+"Toxic",
+"Soul",
+"Moon",
+"Adaptive",
+"Rebirth",
+"Opulent",
+"Power"
+]
+},
+{
+"group": "Currency",
+"name": "Regal Orb",
+"level": null,
+"runes": [
+"Adaptive",
+"Moon"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 10)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 11)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 12)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 13)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 14)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 15)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 16)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 17)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 18)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 19)",
+"level": null,
+"runes": [
+"Momentum",
+"Earth",
+"Ward",
+"Bloodletting",
+"Arcane"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 20)",
+"level": null,
+"runes": [
+"Momentum",
+"Earth",
+"Ward",
+"Stone",
+"Arcane",
+"Oath"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 5)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 6)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 7)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 8)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Thaumaturgic Flux (Level 9)",
+"level": null,
+"runes": [
+"Earth",
+"Ward",
+"Stone"
+]
+},
+{
+"group": "Currency",
+"name": "Uhtred's Saga",
+"level": null,
+"runes": [
+"Ward",
+"Vision",
+"Stone",
+"Arcane",
+"Wisdom",
+"Time"
+]
+},
+{
+"group": "Currency",
+"name": "Verisium Pile",
+"level": null,
+"runes": [
+"Cyclonic",
+"Sky",
+"Ward"
+]
+},
+{
+"group": "Currency",
+"name": "Void Flux",
+"level": null,
+"runes": [
+"Toxic",
+"Time",
+"Adaptive",
+"Soul",
+"Power",
+"Death"
+]
+},
+{
+"group": "Currency",
+"name": "Vorana's Saga",
+"level": null,
+"runes": [
+"Moon",
+"Vision",
+"Bond",
+"Time",
+"Wisdom",
+"Toxic"
+]
+},
+{
+"group": "Gems",
+"name": "Animus Exchange",
+"level": null,
+"runes": [
+"Cyclonic",
+"Prismatic",
+"Electrocuting",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Animus Exchange",
+"level": 20,
+"runes": [
+"Arcane",
+"Prismatic",
+"Electrocuting",
+"Ward",
+"Wisdom",
+"Oath"
+]
+},
+{
+"group": "Gems",
+"name": "Animus Splinters",
+"level": null,
+"runes": [
+"Cold",
+"Sky",
+"Tempest"
+]
+},
+{
+"group": "Gems",
+"name": "Animus Splinters",
+"level": 20,
+"runes": [
+"Bloodletting",
+"Sky",
+"Adaptive",
+"Rage",
+"Soul",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Bitter Dead",
+"level": null,
+"runes": [
+"Rebirth",
+"Cold",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Bitter Dead",
+"level": 20,
+"runes": [
+"Rebirth",
+"Prismatic",
+"Ward",
+"Toxic",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Concussive Runes",
+"level": null,
+"runes": [
+"Cyclonic",
+"Prismatic",
+"Moon"
+]
+},
+{
+"group": "Gems",
+"name": "Conductive Runes",
+"level": null,
+"runes": [
+"Cyclonic",
+"Lightning",
+"Vision"
+]
+},
+{
+"group": "Gems",
+"name": "Conductive Runes",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Lightning",
+"Vision",
+"Vision",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Detonate Living",
+"level": null,
+"runes": [
+"Cyclonic",
+"Cold",
+"Celestial"
+]
+},
+{
+"group": "Gems",
+"name": "Detonate Living",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Volcanic",
+"Celestial",
+"Fire",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Eternal March",
+"level": null,
+"runes": [
+"Cyclonic",
+"Cold",
+"Protective"
+]
+},
+{
+"group": "Gems",
+"name": "Eternal March",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Prismatic",
+"Protective",
+"Rebirth",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Explosive Transmutation",
+"level": null,
+"runes": [
+"Cold",
+"Sky",
+"Fire"
+]
+},
+{
+"group": "Gems",
+"name": "Explosive Transmutation",
+"level": 20,
+"runes": [
+"Volcanic",
+"Sky",
+"Fire",
+"Volcanic",
+"Bond",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Fist Of Kalguur",
+"level": null,
+"runes": [
+"Bloodletting",
+"Sky",
+"Rage"
+]
+},
+{
+"group": "Gems",
+"name": "Fragments Of The Past",
+"level": null,
+"runes": [
+"Cyclonic",
+"Tidal",
+"Lightning"
+]
+},
+{
+"group": "Gems",
+"name": "Fragments Of The Past",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Tempest",
+"Lightning",
+"Toxic",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Frostflame Nova",
+"level": null,
+"runes": [
+"Cyclonic",
+"Cold",
+"Fire"
+]
+},
+{
+"group": "Gems",
+"name": "Frostflame Nova",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Lightning",
+"Fire",
+"Momentum",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Grim Pillars",
+"level": null,
+"runes": [
+"Volcanic",
+"Cold",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Grim Pillars",
+"level": 20,
+"runes": [
+"Volcanic",
+"Earth",
+"Ward",
+"Momentum",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Healing Runes",
+"level": null,
+"runes": [
+"Electrocuting",
+"Prismatic",
+"Protective",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Hollow Shell",
+"level": null,
+"runes": [
+"Arcane",
+"Sky",
+"Earth"
+]
+},
+{
+"group": "Gems",
+"name": "Hollow Shell",
+"level": 20,
+"runes": [
+"Arcane",
+"Sky",
+"Bloodletting",
+"Prismatic",
+"Life",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Leylines",
+"level": null,
+"runes": [
+"Lightning",
+"Celestial",
+"Rebirth",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Leylines",
+"level": 20,
+"runes": [
+"Arcane",
+"Celestial",
+"Rebirth",
+"Ward",
+"Wisdom",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Powered by Verisium",
+"level": null,
+"runes": [
+"Arcane",
+"Earth",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Powered by Verisium",
+"level": 20,
+"runes": [
+"Arcane",
+"Earth",
+"Ward",
+"Vision",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Rain of Blades",
+"level": null,
+"runes": [
+"Arcane",
+"Sky",
+"Tempest"
+]
+},
+{
+"group": "Gems",
+"name": "Rain of Blades",
+"level": 20,
+"runes": [
+"Tempest",
+"Sky",
+"Ward",
+"Arcane",
+"Stone",
+"Rage"
+]
+},
+{
+"group": "Gems",
+"name": "Remnants of Kalguur",
+"level": null,
+"runes": [
+"Sky",
+"Tidal",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Remnants of Kalguur",
+"level": 20,
+"runes": [
+"Sky",
+"Tempest",
+"Ward",
+"Lightning",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Repulsion",
+"level": null,
+"runes": [
+"Cyclonic",
+"Earth",
+"Protective"
+]
+},
+{
+"group": "Gems",
+"name": "Repulsion",
+"level": 20,
+"runes": [
+"Cyclonic",
+"Earth",
+"Protective",
+"Lightning",
+"Life"
+]
+},
+{
+"group": "Gems",
+"name": "Runeforged Blades",
+"level": null,
+"runes": [
+"Volcanic",
+"Electrocuting",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Runic Extraction",
+"level": null,
+"runes": [
+"Rebirth",
+"Sky",
+"Cyclonic"
+]
+},
+{
+"group": "Gems",
+"name": "Runic Infusion",
+"level": null,
+"runes": [
+"Electrocuting",
+"Sky",
+"Tempest"
+]
+},
+{
+"group": "Gems",
+"name": "Runic Reprieve",
+"level": null,
+"runes": [
+"Bloodletting",
+"Prismatic",
+"Rebirth",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Runic Reprieve",
+"level": 20,
+"runes": [
+"Bloodletting",
+"Prismatic",
+"Rebirth",
+"Ward",
+"Wisdom",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Scouring Flame",
+"level": null,
+"runes": [
+"Volcanic",
+"Fire",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Skyfall",
+"level": null,
+"runes": [
+"Tempest",
+"Celestial",
+"Protective",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Skyfall",
+"level": 20,
+"runes": [
+"Tempest",
+"Celestial",
+"Protective",
+"Ward",
+"Wisdom",
+"Oath"
+]
+},
+{
+"group": "Gems",
+"name": "Triskelion Cascade",
+"level": null,
+"runes": [
+"Cold",
+"Celestial",
+"Stone",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Triskelion Cascade",
+"level": 20,
+"runes": [
+"Arcane",
+"Celestial",
+"Stone",
+"Ward",
+"Wisdom",
+"Bond"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Skill Gem",
+"level": null,
+"runes": [
+"Momentum",
+"Fire"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Skill Gem",
+"level": 19,
+"runes": [
+"Momentum",
+"Fire",
+"Electrocuting",
+"Cold",
+"Prismatic"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Skill Gem",
+"level": 20,
+"runes": [
+"Momentum",
+"Fire",
+"Death",
+"Wisdom",
+"Protective",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Spirit Gem",
+"level": null,
+"runes": [
+"Prismatic",
+"Celestial"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Spirit Gem",
+"level": 19,
+"runes": [
+"Momentum",
+"Arcane",
+"Prismatic",
+"Life",
+"Tidal"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Spirit Gem",
+"level": 20,
+"runes": [
+"Momentum",
+"Arcane",
+"Soul",
+"Wisdom",
+"Prismatic",
+"Oath"
+]
+},
+{
+"group": "Gems",
+"name": "Uncut Support Gem",
+"level": null,
+"runes": [
+"Momentum",
+"Stone"
+]
+},
+{
+"group": "Gems",
+"name": "Verisium Manifestations",
+"level": null,
+"runes": [
+"Rebirth",
+"Rage",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Verisium Manifestations",
+"level": 20,
+"runes": [
+"Rebirth",
+"Lightning",
+"Ward",
+"Cold",
+"Soul"
+]
+},
+{
+"group": "Gems",
+"name": "Voltaic Barrier",
+"level": null,
+"runes": [
+"Ward",
+"Sky",
+"Lightning"
+]
+},
+{
+"group": "Gems",
+"name": "Voltaic Barrier",
+"level": 20,
+"runes": [
+"Protective",
+"Sky",
+"Earth",
+"Stone",
+"Death",
+"Ward"
+]
+},
+{
+"group": "Gems",
+"name": "Wardbound Minions",
+"level": null,
+"runes": [
+"Tempest",
+"Sky",
+"Cyclonic"
+]
+},
+{
+"group": "Gems",
+"name": "Wardbound Minions",
+"level": 20,
+"runes": [
+"Rebirth",
+"Sky",
+"Toxic",
+"Protective",
+"Oath",
+"Ward"
+]
+},
+{
+"group": "Runes",
+"name": "Adept Rune",
+"level": null,
+"runes": [
+"Moon",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Aldur's Legacy",
+"level": null,
+"runes": [
+"Celestial",
+"Wisdom",
+"Power",
+"Prismatic",
+"Fire",
+"Death",
+"Earth",
+"Protective",
+"Time",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Animosity",
+"level": null,
+"runes": [
+"Volcanic",
+"Momentum",
+"Rage",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Blades",
+"level": null,
+"runes": [
+"Volcanic",
+"Cyclonic",
+"Stone",
+"Rage"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Control",
+"level": null,
+"runes": [
+"Earth",
+"Adaptive",
+"Moon",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Decay",
+"level": null,
+"runes": [
+"Toxic",
+"Adaptive",
+"Arcane",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Detonation",
+"level": null,
+"runes": [
+"Toxic",
+"Adaptive",
+"Tempest",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Discovery",
+"level": null,
+"runes": [
+"Toxic",
+"Celestial",
+"Sky",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Dueling",
+"level": null,
+"runes": [
+"Volcanic",
+"Earth",
+"Stone",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Extraction",
+"level": null,
+"runes": [
+"Volcanic",
+"Bloodletting",
+"Ward",
+"Earth"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Mechanism",
+"level": null,
+"runes": [
+"Toxic",
+"Lightning",
+"Fire",
+"Arcane"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Prowess",
+"level": null,
+"runes": [
+"Sky",
+"Momentum",
+"Arcane",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Retaliation",
+"level": null,
+"runes": [
+"Volcanic",
+"Sky",
+"Momentum",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Shattering",
+"level": null,
+"runes": [
+"Toxic",
+"Tidal",
+"Lightning",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Splinters",
+"level": null,
+"runes": [
+"Moon",
+"Tempest",
+"Lightning",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of the Horde",
+"level": null,
+"runes": [
+"Volcanic",
+"Bloodletting",
+"Momentum",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of the Titan",
+"level": null,
+"runes": [
+"Toxic",
+"Bloodletting",
+"Rage",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Ancient Rune of Witchcraft",
+"level": null,
+"runes": [
+"Arcane",
+"Bloodletting",
+"Celestial",
+"Opulent"
+]
+},
+{
+"group": "Runes",
+"name": "Astrid's Creativity",
+"level": null,
+"runes": [
+"Wisdom",
+"Arcane",
+"Time",
+"Adaptive",
+"Power",
+"Volcanic",
+"Death"
+]
+},
+{
+"group": "Runes",
+"name": "Betrayal of Aldur",
+"level": null,
+"runes": [
+"Soul",
+"Toxic",
+"Bond",
+"Death",
+"Power",
+"Wisdom",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Body Rune",
+"level": null,
+"runes": [
+"Protective",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Breath of Aldur",
+"level": null,
+"runes": [
+"Soul",
+"Cold",
+"Cyclonic",
+"Tidal",
+"Power",
+"Wisdom",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Cadigan's Epiphany",
+"level": null,
+"runes": [
+"Wisdom",
+"Sky",
+"Oath",
+"Protective",
+"Power",
+"Soul",
+"Bloodletting"
+]
+},
+{
+"group": "Runes",
+"name": "Charging Rune",
+"level": null,
+"runes": [
+"Sky",
+"Tidal",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Countess Seske's Rune of Archery",
+"level": null,
+"runes": [
+"Time",
+"Tempest",
+"Sky",
+"Wisdom",
+"Ward",
+"Oath"
+]
+},
+{
+"group": "Runes",
+"name": "Courtesan Mannan's Rune of Cruelty",
+"level": null,
+"runes": [
+"Bloodletting",
+"Cold",
+"Toxic",
+"Time",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Craiceann's Rune of Recovery",
+"level": null,
+"runes": [
+"Death",
+"Tidal",
+"Soul",
+"Time",
+"Rage"
+]
+},
+{
+"group": "Runes",
+"name": "Craiceann's Rune of Warding",
+"level": null,
+"runes": [
+"Life",
+"Tidal",
+"Cold",
+"Time",
+"Ward"
+]
+},
+{
+"group": "Runes",
+"name": "Desert Rune",
+"level": null,
+"runes": [
+"Rage",
+"Cyclonic"
+]
+},
+{
+"group": "Runes",
+"name": "Farrul's Rune of Grace",
+"level": null,
+"runes": [
+"Momentum",
+"Bloodletting",
+"Adaptive",
+"Time",
+"Life"
+]
+},
+{
+"group": "Runes",
+"name": "Farrul's Rune of the Chase",
+"level": null,
+"runes": [
+"Time",
+"Bloodletting",
+"Cyclonic",
+"Wisdom",
+"Death",
+"Oath"
+]
+},
+{
+"group": "Runes",
+"name": "Farrul's Rune of the Hunt",
+"level": null,
+"runes": [
+"Vision",
+"Bloodletting",
+"Bond",
+"Time",
+"Rage"
+]
+},
+{
+"group": "Runes",
+"name": "Fenumus' Rune of Agony",
+"level": null,
+"runes": [
+"Volcanic",
+"Toxic",
+"Adaptive",
+"Time",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Fenumus' Rune of Draining",
+"level": null,
+"runes": [
+"Death",
+"Toxic",
+"Cold",
+"Time",
+"Arcane"
+]
+},
+{
+"group": "Runes",
+"name": "Fenumus' Rune of Spinning",
+"level": null,
+"runes": [
+"Momentum",
+"Toxic",
+"Tempest",
+"Time",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Glacial Rune",
+"level": null,
+"runes": [
+"Moon",
+"Cyclonic"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Adept Rune",
+"level": null,
+"runes": [
+"Moon",
+"Vision",
+"Lightning"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Body Rune",
+"level": null,
+"runes": [
+"Protective",
+"Volcanic",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Charging Rune",
+"level": null,
+"runes": [
+"Protective",
+"Ward",
+"Fire"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Desert Rune",
+"level": null,
+"runes": [
+"Rage",
+"Cyclonic",
+"Earth"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Glacial Rune",
+"level": null,
+"runes": [
+"Moon",
+"Cyclonic",
+"Rage"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Inspiration Rune",
+"level": null,
+"runes": [
+"Electrocuting",
+"Protective",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Iron Rune",
+"level": null,
+"runes": [
+"Protective",
+"Cyclonic",
+"Celestial"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Mind Rune",
+"level": null,
+"runes": [
+"Volcanic",
+"Fire",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Rebirth Rune",
+"level": null,
+"runes": [
+"Vision",
+"Protective",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Resolve Rune",
+"level": null,
+"runes": [
+"Tidal",
+"Vision",
+"Earth"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Robust Rune",
+"level": null,
+"runes": [
+"Rage",
+"Vision",
+"Rage"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Stone Rune",
+"level": null,
+"runes": [
+"Protective",
+"Tidal",
+"Celestial"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Storm Rune",
+"level": null,
+"runes": [
+"Tidal",
+"Cyclonic",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Greater Ward Rune",
+"level": null,
+"runes": [
+"Protective",
+"Ward",
+"Lightning"
+]
+},
+{
+"group": "Runes",
+"name": "Hedgewitch Assandra's Rune of Wisdom",
+"level": null,
+"runes": [
+"Time",
+"Ward",
+"Arcane",
+"Wisdom",
+"Sky",
+"Oath"
+]
+},
+{
+"group": "Runes",
+"name": "Inspiration Rune",
+"level": null,
+"runes": [
+"Electrocuting",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Ire of Aldur",
+"level": null,
+"runes": [
+"Soul",
+"Lightning",
+"Electrocuting",
+"Sky",
+"Power",
+"Wisdom",
+"Celestial"
+]
+},
+{
+"group": "Runes",
+"name": "Iron Rune",
+"level": null,
+"runes": [
+"Protective",
+"Cyclonic"
+]
+},
+{
+"group": "Runes",
+"name": "Katla's Gloom",
+"level": null,
+"runes": [
+"Toxic",
+"Bond",
+"Death",
+"Rebirth",
+"Power",
+"Vision",
+"Opulent",
+"Celestial"
+]
+},
+{
+"group": "Runes",
+"name": "Kolr's Hunt",
+"level": null,
+"runes": [
+"Momentum",
+"Bond",
+"Sky",
+"Tempest",
+"Power",
+"Rage",
+"Opulent",
+"Moon"
+]
+},
+{
+"group": "Runes",
+"name": "Lady Hestra's Rune of Winter",
+"level": null,
+"runes": [
+"Tidal",
+"Cold",
+"Cyclonic",
+"Time",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Adept Rune",
+"level": null,
+"runes": [
+"Cold",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Body Rune",
+"level": null,
+"runes": [
+"Stone",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Charging Rune",
+"level": null,
+"runes": [
+"Cyclonic",
+"Tidal"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Desert Rune",
+"level": null,
+"runes": [
+"Fire",
+"Momentum"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Glacial Rune",
+"level": null,
+"runes": [
+"Cold",
+"Momentum"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Inspiration Rune",
+"level": null,
+"runes": [
+"Rebirth",
+"Cold"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Iron Rune",
+"level": null,
+"runes": [
+"Stone",
+"Momentum"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Mind Rune",
+"level": null,
+"runes": [
+"Arcane",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Rebirth Rune",
+"level": null,
+"runes": [
+"Rebirth",
+"Moon"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Resolve Rune",
+"level": null,
+"runes": [
+"Lightning",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Robust Rune",
+"level": null,
+"runes": [
+"Fire",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Stone Rune",
+"level": null,
+"runes": [
+"Stone",
+"Cold"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Storm Rune",
+"level": null,
+"runes": [
+"Lightning",
+"Momentum"
+]
+},
+{
+"group": "Runes",
+"name": "Lesser Ward Rune",
+"level": null,
+"runes": [
+"Arcane",
+"Moon"
+]
+},
+{
+"group": "Runes",
+"name": "Masterwork Rune",
+"level": null,
+"runes": [
+"Prismatic",
+"Wisdom",
+"Sky",
+"Arcane",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Medved's Boon",
+"level": null,
+"runes": [
+"Rage",
+"Wisdom",
+"Power",
+"Prismatic",
+"Rage",
+"Volcanic",
+"Life",
+"Protective",
+"Time",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Medved's Tending",
+"level": null,
+"runes": [
+"Earth",
+"Bond",
+"Protective",
+"Prismatic",
+"Power",
+"Life",
+"Opulent",
+"Adaptive"
+]
+},
+{
+"group": "Runes",
+"name": "Mind Rune",
+"level": null,
+"runes": [
+"Volcanic",
+"Fire"
+]
+},
+{
+"group": "Runes",
+"name": "Olroth's Boon",
+"level": null,
+"runes": [
+"Oath",
+"Wisdom",
+"Power",
+"Prismatic",
+"Cold",
+"Rebirth",
+"Adaptive",
+"Protective",
+"Time",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Passion of Aldur",
+"level": null,
+"runes": [
+"Soul",
+"Fire",
+"Rage",
+"Life",
+"Power",
+"Wisdom",
+"Earth"
+]
+},
+{
+"group": "Runes",
+"name": "Perfect Orb of Augmentation",
+"level": null,
+"runes": [
+"Adaptive",
+"Time",
+"Sky",
+"Tidal",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Perfect Orb of Transmutation",
+"level": null,
+"runes": [
+"Adaptive",
+"Death",
+"Sky",
+"Oath",
+"Celestial"
+]
+},
+{
+"group": "Runes",
+"name": "Rebirth Rune",
+"level": null,
+"runes": [
+"Vision",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Resolve Rune",
+"level": null,
+"runes": [
+"Tidal",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Robust Rune",
+"level": null,
+"runes": [
+"Rage",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Accumulation",
+"level": null,
+"runes": [
+"Earth",
+"Cyclonic",
+"Fire",
+"Moon"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Confrontation",
+"level": null,
+"runes": [
+"Sky",
+"Tidal",
+"Electrocuting",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Consistency",
+"level": null,
+"runes": [
+"Sky",
+"Cyclonic",
+"Momentum",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Culmination",
+"level": null,
+"runes": [
+"Moon",
+"Prismatic",
+"Cold",
+"Life"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Foundations",
+"level": null,
+"runes": [
+"Arcane",
+"Cyclonic",
+"Fire",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Liberation",
+"level": null,
+"runes": [
+"Earth",
+"Cyclonic",
+"Cold",
+"Life"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Reach",
+"level": null,
+"runes": [
+"Arcane",
+"Momentum",
+"Lightning",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Renown",
+"level": null,
+"runes": [
+"Arcane",
+"Electrocuting",
+"Fire",
+"Life"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of the Blossom",
+"level": null,
+"runes": [
+"Moon",
+"Cyclonic",
+"Lightning",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of the Hunt",
+"level": null,
+"runes": [
+"Earth",
+"Electrocuting",
+"Cold",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of the Prism",
+"level": null,
+"runes": [
+"Sky",
+"Electrocuting",
+"Fire",
+"Protective"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Vital Flame",
+"level": null,
+"runes": [
+"Volcanic",
+"Lightning",
+"Earth",
+"Tempest"
+]
+},
+{
+"group": "Runes",
+"name": "Rune of Vitality",
+"level": null,
+"runes": [
+"Moon",
+"Electrocuting",
+"Cold",
+"Adaptive"
+]
+},
+{
+"group": "Runes",
+"name": "Saqawal's Rune of Erosion",
+"level": null,
+"runes": [
+"Rebirth",
+"Sky",
+"Vision",
+"Time",
+"Toxic"
+]
+},
+{
+"group": "Runes",
+"name": "Saqawal's Rune of Memory",
+"level": null,
+"runes": [
+"Arcane",
+"Sky",
+"Soul",
+"Time",
+"Moon"
+]
+},
+{
+"group": "Runes",
+"name": "Saqawal's Rune of the Sky",
+"level": null,
+"runes": [
+"Rebirth",
+"Sky",
+"Bloodletting",
+"Time",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Serle's Triumph",
+"level": null,
+"runes": [
+"Wisdom",
+"Momentum",
+"Protective",
+"Moon",
+"Power",
+"Oath",
+"Sky",
+"Tidal"
+]
+},
+{
+"group": "Runes",
+"name": "Stone Rune",
+"level": null,
+"runes": [
+"Protective",
+"Tidal"
+]
+},
+{
+"group": "Runes",
+"name": "Storm Rune",
+"level": null,
+"runes": [
+"Tidal",
+"Cyclonic"
+]
+},
+{
+"group": "Runes",
+"name": "Thane Girt's Rune of Wildness",
+"level": null,
+"runes": [
+"Rage",
+"Bond",
+"Rage",
+"Time",
+"Volcanic"
+]
+},
+{
+"group": "Runes",
+"name": "Thane Grannell's Rune of Mastery",
+"level": null,
+"runes": [
+"Electrocuting",
+"Bond",
+"Tidal",
+"Time",
+"Prismatic"
+]
+},
+{
+"group": "Runes",
+"name": "Thane Leld's Rune of Spring",
+"level": null,
+"runes": [
+"Lightning",
+"Bond",
+"Volcanic",
+"Time",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Thane Myrk's Rune of Summer",
+"level": null,
+"runes": [
+"Fire",
+"Bond",
+"Rage",
+"Time",
+"Death"
+]
+},
+{
+"group": "Runes",
+"name": "The Greatwolf's Rune of Claws",
+"level": null,
+"runes": [
+"Bloodletting",
+"Rage",
+"Momentum",
+"Time",
+"Toxic"
+]
+},
+{
+"group": "Runes",
+"name": "The Greatwolf's Rune of Willpower",
+"level": null,
+"runes": [
+"Tidal",
+"Rage",
+"Toxic",
+"Time",
+"Momentum"
+]
+},
+{
+"group": "Runes",
+"name": "Thrud's Might",
+"level": null,
+"runes": [
+"Tempest",
+"Bond",
+"Earth",
+"Death",
+"Power",
+"Ward",
+"Opulent",
+"Rebirth"
+]
+},
+{
+"group": "Runes",
+"name": "Uhtred's Boon",
+"level": null,
+"runes": [
+"Ward",
+"Wisdom",
+"Power",
+"Prismatic",
+"Lightning",
+"Soul",
+"Arcane",
+"Protective",
+"Time",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Uhtred's Sidereus",
+"level": null,
+"runes": [
+"Time",
+"Bond",
+"Moon",
+"Cyclonic",
+"Power",
+"Volcanic",
+"Opulent",
+"Cold"
+]
+},
+{
+"group": "Runes",
+"name": "Vorana's Boon",
+"level": null,
+"runes": [
+"Death",
+"Wisdom",
+"Power",
+"Prismatic",
+"Toxic",
+"Moon",
+"Tidal",
+"Protective",
+"Time",
+"Bond"
+]
+},
+{
+"group": "Runes",
+"name": "Vorana's Carnage",
+"level": null,
+"runes": [
+"Rage",
+"Bond",
+"Cold",
+"Fire",
+"Power",
+"Bloodletting",
+"Opulent",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Ward Rune",
+"level": null,
+"runes": [
+"Volcanic",
+"Fire"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Annihilation",
+"level": null,
+"runes": [
+"Vision",
+"Ward",
+"Electrocuting",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Armature",
+"level": null,
+"runes": [
+"Ward",
+"Volcanic",
+"Bond",
+"Stone",
+"Vision"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Bodyguards",
+"level": null,
+"runes": [
+"Ward",
+"Protective",
+"Oath",
+"Stone",
+"Prismatic"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Courage",
+"level": null,
+"runes": [
+"Cold",
+"Ward",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Desperation",
+"level": null,
+"runes": [
+"Bloodletting",
+"Stone",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Disintegration",
+"level": null,
+"runes": [
+"Cold",
+"Stone",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Equinox",
+"level": null,
+"runes": [
+"Ward",
+"Tempest",
+"Protective",
+"Stone",
+"Bloodletting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Glancing",
+"level": null,
+"runes": [
+"Tidal",
+"Ward",
+"Protective",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Heart",
+"level": null,
+"runes": [
+"Electrocuting",
+"Ward",
+"Vision",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Hollowing",
+"level": null,
+"runes": [
+"Ward",
+"Lightning",
+"Soul",
+"Stone",
+"Arcane"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Nourishment",
+"level": null,
+"runes": [
+"Rebirth",
+"Stone",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Obsession",
+"level": null,
+"runes": [
+"Ward",
+"Life",
+"Rage",
+"Stone",
+"Fire"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Protection",
+"level": null,
+"runes": [
+"Vision",
+"Protective",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Reinforcement",
+"level": null,
+"runes": [
+"Lightning",
+"Ward",
+"Electrocuting"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Salvaging",
+"level": null,
+"runes": [
+"Cyclonic",
+"Ward",
+"Moon",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Stability",
+"level": null,
+"runes": [
+"Cold",
+"Ward",
+"Arcane",
+"Stone"
+]
+},
+{
+"group": "Runes",
+"name": "Warding Rune of Symbiosis",
+"level": null,
+"runes": [
+"Tempest",
+"Ward",
+"Life",
+"Stone"
+]
+},
+{
+"group": "Alloys",
+"name": "Adaptive Alloy",
+"level": null,
+"runes": [
+"Earth",
+"Rebirth",
+"Stone"
+]
+},
+{
+"group": "Alloys",
+"name": "Celestial Alloy",
+"level": null,
+"runes": [
+"Earth",
+"Rebirth",
+"Celestial",
+"Adaptive",
+"Power",
+"Soul",
+"Cyclonic"
+]
+},
+{
+"group": "Alloys",
+"name": "Cyclonic Alloy",
+"level": null,
+"runes": [
+"Rage",
+"Rebirth",
+"Tidal",
+"Cyclonic"
+]
+},
+{
+"group": "Alloys",
+"name": "Expansive Alloy",
+"level": null,
+"runes": [
+"Volcanic",
+"Rebirth",
+"Tidal"
+]
+},
+{
+"group": "Alloys",
+"name": "Mystic Alloy",
+"level": null,
+"runes": [
+"Adaptive",
+"Rebirth",
+"Time",
+"Arcane",
+"Electrocuting"
+]
+},
+{
+"group": "Alloys",
+"name": "Prismatic Alloy",
+"level": null,
+"runes": [
+"Prismatic",
+"Rebirth",
+"Adaptive",
+"Opulent",
+"Bond"
+]
+},
+{
+"group": "Alloys",
+"name": "Protective Alloy",
+"level": null,
+"runes": [
+"Sky",
+"Rebirth",
+"Bloodletting"
+]
+},
+{
+"group": "Alloys",
+"name": "Runic Alloy",
+"level": null,
+"runes": [
+"Adaptive",
+"Rebirth"
+]
+},
+{
+"group": "Alloys",
+"name": "Sovereign Alloy",
+"level": null,
+"runes": [
+"Adaptive",
+"Rebirth",
+"Moon",
+"Toxic",
+"Power",
+"Oath"
+]
+},
+{
+"group": "Alloys",
+"name": "Swift Alloy",
+"level": null,
+"runes": [
+"Adaptive",
+"Rebirth",
+"Soul",
+"Fire"
+]
+},
+{
+"group": "Alloys",
+"name": "The Runebinder's Alloy",
+"level": null,
+"runes": [
+"Ward",
+"Rebirth",
+"Soul",
+"Cyclonic",
+"Power",
+"Lightning",
+"Bloodletting",
+"Wisdom"
+]
+},
+{
+"group": "Alloys",
+"name": "The Runefather's Alloy",
+"level": null,
+"runes": [
+"Ward",
+"Rebirth",
+"Time",
+"Cold",
+"Power",
+"Prismatic",
+"Moon",
+"Wisdom"
+]
+},
+{
+"group": "Alloys",
+"name": "Transcendent Alloy",
+"level": null,
+"runes": [
+"Sky",
+"Rebirth",
+"Momentum",
+"Rage",
+"Power",
+"Electrocuting",
+"Death"
+]
+},
+{
+"group": "Uniques",
+"name": "Rare Unique Item",
+"level": null,
+"runes": [
+"Celestial",
+"Wisdom",
+"Protective",
+"Rage",
+"Bond"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Amulet",
+"level": null,
+"runes": [
+"Celestial",
+"Cold",
+"Fire",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Belt",
+"level": null,
+"runes": [
+"Celestial",
+"Bond",
+"Ward",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Body Armour",
+"level": null,
+"runes": [
+"Celestial",
+"Prismatic",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Boots",
+"level": null,
+"runes": [
+"Celestial",
+"Lightning",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Bow",
+"level": null,
+"runes": [
+"Celestial",
+"Vision",
+"Wisdom",
+"Momentum"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Crossbow",
+"level": null,
+"runes": [
+"Celestial",
+"Electrocuting",
+"Wisdom",
+"Momentum"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Focus",
+"level": null,
+"runes": [
+"Celestial",
+"Protective",
+"Wisdom",
+"Arcane"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Gloves",
+"level": null,
+"runes": [
+"Celestial",
+"Lightning",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Helmet",
+"level": null,
+"runes": [
+"Celestial",
+"Tempest",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Jewellery",
+"level": null,
+"runes": [
+"Toxic",
+"Moon",
+"Wisdom",
+"Cyclonic"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique One Hand Mace",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Arcane"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Quarterstaff",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Adaptive"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Quiver",
+"level": null,
+"runes": [
+"Celestial",
+"Protective",
+"Wisdom",
+"Rage"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Ring",
+"level": null,
+"runes": [
+"Celestial",
+"Sky",
+"Cold",
+"Wisdom"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Sceptre",
+"level": null,
+"runes": [
+"Celestial",
+"Protective",
+"Wisdom",
+"Arcane"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Shield",
+"level": null,
+"runes": [
+"Celestial",
+"Protective",
+"Wisdom",
+"Prismatic"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Spear",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Momentum"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Staff",
+"level": null,
+"runes": [
+"Celestial",
+"Arcane",
+"Wisdom",
+"Momentum"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Sword",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Bloodletting"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Talisman",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Bloodletting"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Two Hand Mace",
+"level": null,
+"runes": [
+"Celestial",
+"Rage",
+"Wisdom",
+"Tidal"
+]
+},
+{
+"group": "Uniques",
+"name": "Unique Wand",
+"level": null,
+"runes": [
+"Celestial",
+"Arcane",
+"Wisdom",
+"Momentum"
+]
+},
+{
+"group": "Uniques",
+"name": "Very Rare Unique item",
+"level": null,
+"runes": [
+"Celestial",
+"Wisdom",
+"Moon",
+"Power",
+"Earth",
+"Protective",
+"Prismatic",
+"Rebirth",
+"Fire"
+]
+}
+]

@@ -413,11 +413,26 @@ fn row_lines(cfg: &Config, db: &PriceDb, gp: &runeshape::GemPrices, rows: &[rune
     let lh = overlay::small_line_height();
     let top = rows.iter().map(|r| (r.y + r.h / 2.0) as i32 - lh / 2).min().unwrap_or(0);
     let right = rows.iter().map(|r| r.right as i32).max().unwrap_or(0);
+    // o mais valioso da janela ganha destaque (só se houver mais de uma linha com preço)
+    let values: Vec<Option<f64>> = rows.iter().map(|r| runeshape::row_value(db, gp, r)).collect();
+    let priced = values.iter().flatten().count();
+    let best = values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| v.map(|v| (i, v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+        .filter(|_| priced > 1);
     let lines = rows
         .iter()
-        .map(|r| {
+        .zip(&values)
+        .enumerate()
+        .map(|(i, (r, v))| {
             let at = (r.y + r.h / 2.0) as i32 - lh / 2 - top;
-            let line = match runeshape::row_value(db, gp, r) {
+            let line = match *v {
+                Some(v) if best == Some(i) => {
+                    Line::small(format!("◀ ★ {}", prices::fmt_value(db, v, &cfg.display_currency)), value_color(db, v)).hl()
+                }
                 Some(v) => Line::small(prices::fmt_value(db, v, &cfg.display_currency), value_color(db, v)),
                 None if r.recipe.needs_trade() => Line::small("buscando…", GRAY),
                 None => Line::small("sem preço", GRAY),
@@ -1473,6 +1488,28 @@ fn cli_runeshape_file(cfg: &Config, args: &[String]) {
         println!("  y={:>4.0} fim x={:>4.0}  {}x {}  ->  {}", r.y, r.right, r.qty, r.recipe.key(), l.text);
     }
     println!("coluna de preços em x={lx}, y={ly}");
+    // terceiro argumento: salva o print com a coluna desenhada por cima
+    if let Some(out) = args.get(1) {
+        let (col, cw2, ch2) = overlay::render(&lines);
+        let mut img = img;
+        let oy = ly - overlay::PAD;
+        for row in 0..ch2 {
+            for c in 0..cw2 {
+                let (dx, dy) = (lx + c, oy + row);
+                if dx < 0 || dy < 0 || dx >= w || dy >= h {
+                    continue;
+                }
+                let s = ((row * cw2 + c) * 4) as usize;
+                let d = ((dy * w + dx) * 4) as usize;
+                img[d..d + 3].copy_from_slice(&col[s..s + 3]);
+                img[d + 3] = 255;
+            }
+        }
+        match win::save_bmp(std::path::Path::new(out), &img, w, h) {
+            Ok(()) => println!("imagem com a coluna: {out}"),
+            Err(e) => eprintln!("erro salvando {out}: {e}"),
+        }
+    }
 }
 
 fn cli_ocr_test(cfg: &Config, secs: u64) {

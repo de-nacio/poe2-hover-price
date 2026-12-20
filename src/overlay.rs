@@ -16,14 +16,21 @@ pub struct Line {
     pub big: bool,
     /// >= 0: desenha nessa altura (px a partir do topo do conteúdo) em vez de logo abaixo da anterior
     pub at: i32,
+    /// destaque: faixa dourada atrás da linha (o item mais valioso)
+    pub hl: bool,
 }
 
 impl Line {
     pub fn big(text: impl Into<String>, color: u32) -> Self {
-        Self { text: text.into(), color, big: true, at: -1 }
+        Self { text: text.into(), color, big: true, at: -1, hl: false }
     }
     pub fn small(text: impl Into<String>, color: u32) -> Self {
-        Self { text: text.into(), color, big: false, at: -1 }
+        Self { text: text.into(), color, big: false, at: -1, hl: false }
+    }
+    /// Destaca a linha (faixa dourada, texto escuro).
+    pub fn hl(mut self) -> Self {
+        self.hl = true;
+        self
     }
     pub fn at(mut self, y: i32) -> Self {
         self.at = y.max(0);
@@ -41,8 +48,11 @@ pub const GREEN: u32 = 0x0078_DC78;
 pub const WHITE: u32 = 0x00EE_EEEE;
 pub const GRAY: u32 = 0x00A0_A0A0;
 const BG: u32 = 0x0016_1212;
+/// faixa de destaque (dourado) e o texto escuro por cima
+const HL_BG: u32 = 0x0038_A8E8;
+const HL_TEXT: u32 = 0x0010_1010;
 const BORDER: u32 = 0x0028_4B5A;
-const PAD: i32 = 8;
+pub const PAD: i32 = 8;
 const GAP: i32 = 2;
 
 const LABEL: usize = 0;
@@ -116,6 +126,40 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, idx: usize) {
     let lines = CONTENT[idx].lock().map(|g| g.clone()).unwrap_or_default();
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
+    draw(hdc, &rc, &lines);
+}
+
+/// Desenha as linhas numa imagem BGRA (para testes: o overlay não aparece em prints).
+pub fn render(lines: &[Line]) -> (Vec<u8>, i32, i32) {
+    let (w, h, _) = measure(lines);
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
+        let old = SelectObject(dc, bmp);
+        draw(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, lines);
+        let _ = GdiFlush();
+        let out = if bits.is_null() { vec![0; (w * h * 4) as usize] } else { std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec() };
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(dc);
+        (out, w, h)
+    }
+}
+
+unsafe fn draw(hdc: HDC, rc: &RECT, lines: &[Line]) {
+    let rc = *rc;
     let bg = CreateSolidBrush(COLORREF(BG));
     let border = CreateSolidBrush(COLORREF(BORDER));
     FillRect(hdc, &rc, bg);
@@ -125,10 +169,16 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, idx: usize) {
 
     SetBkMode(hdc, TRANSPARENT);
     let (big, small) = fonts();
-    let (_, _, pos) = measure(&lines);
+    let (_, _, pos) = measure(lines);
     for (l, (top, h)) in lines.iter().zip(pos) {
         SelectObject(hdc, if l.big { big } else { small });
-        SetTextColor(hdc, COLORREF(l.color));
+        if l.hl {
+            let band = RECT { left: 2, top: PAD + top - 1, right: rc.right - 2, bottom: PAD + top + h + 1 };
+            let b = CreateSolidBrush(COLORREF(HL_BG));
+            FillRect(hdc, &band, b);
+            let _ = DeleteObject(b);
+        }
+        SetTextColor(hdc, COLORREF(if l.hl { HL_TEXT } else { l.color }));
         let mut r = RECT { left: PAD, top: PAD + top, right: rc.right - PAD, bottom: PAD + top + h };
         let mut t = utf16(&l.text);
         DrawTextW(hdc, &mut t, &mut r, DT_SINGLELINE | DT_NOPREFIX | DT_LEFT);

@@ -315,12 +315,14 @@ pub fn panel_lines(
     let (done, total) = gp.progress(&db.league);
     let gems = if done < total { format!(" · gemas no trade {done}/{total}") } else { String::new() };
     let mut lines = vec![Line::small(format!("Runeshapes{gems} · {hotkey} fecha"), GRAY)];
-    for (r, v) in priced.iter().take(max_items) {
+    for (i, (r, v)) in priced.iter().take(max_items).enumerate() {
         let lvl = r.level.map(|l| format!(" (nível {l})")).unwrap_or_default();
-        lines.push(Line::small(
-            format!("{}   {}{lvl}   ← {}", crate::prices::fmt_value(db, *v, mode), r.name, r.runes.join(" + ")),
+        let star = if i == 0 { "★ " } else { "" };
+        let line = Line::small(
+            format!("{star}{}   {}{lvl}   ← {}", crate::prices::fmt_value(db, *v, mode), r.name, r.runes.join(" + ")),
             color(*v),
-        ));
+        );
+        lines.push(if i == 0 { line.hl() } else { line });
     }
     let unpriced = recipes().len() - priced.len();
     if unpriced > 0 {

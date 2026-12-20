@@ -64,6 +64,13 @@ pub struct PriceDb {
     /// id do exchange (ex.: "exalted", "annul") -> valor em moeda primária; usado no trade
     #[serde(default)]
     pub by_id: HashMap<String, f64>,
+    /// base normalizada -> únicos possíveis (nome, valor mínimo), do mais caro ao mais barato;
+    /// usado nos únicos não identificados
+    #[serde(default)]
+    pub uniques_by_base: HashMap<String, Vec<(String, f64)>>,
+    /// nome do item -> URL do ícone (para reconhecer itens pela arte no ritual)
+    #[serde(default)]
+    pub icons: HashMap<String, String>,
     pub fetched_at: u64,
 }
 
@@ -91,6 +98,8 @@ struct Core {
 #[derive(Deserialize)]
 struct ExItem {
     id: String,
+    #[serde(default)]
+    image: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -128,6 +137,10 @@ struct StashLine {
     corrupted: Option<bool>,
     #[serde(default)]
     category: Option<String>,
+    #[serde(default)]
+    base_type: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +214,9 @@ pub fn fetch_all(cfg_league: &str) -> Result<PriceDb, String> {
                         continue;
                     }
                     db.by_id.insert(line.id.clone(), line.primary_value);
+                    if let Some(icon) = item.image.as_deref().filter(|u| u.starts_with("https://")) {
+                        db.icons.insert(item.name.clone(), icon.to_string());
+                    }
                     let cat = item.category.clone().unwrap_or_else(|| t.to_string());
                     insert(&mut db, &item.name, &cat, line.primary_value, None);
                 }
@@ -236,6 +252,12 @@ pub fn fetch_all(cfg_league: &str) -> Result<PriceDb, String> {
                     let listings = pick.iter().filter_map(|l| l.listing_count).sum::<u32>();
                     let cat = pick[0].category.clone().unwrap_or_else(|| t.to_string());
                     let key = normalize(&name);
+                    if let Some(icon) = pick[0].icon.as_deref().filter(|u| u.starts_with("https://")) {
+                        db.icons.insert(name.clone(), icon.to_string());
+                    }
+                    if let Some(base) = pick[0].base_type.as_deref().filter(|b| !b.is_empty()) {
+                        db.uniques_by_base.entry(normalize(base)).or_default().push((name.clone(), min));
+                    }
                     db.items.insert(
                         key,
                         PriceEntry { name, category: cat, min, max, listings: Some(listings) },
@@ -249,6 +271,9 @@ pub fn fetch_all(cfg_league: &str) -> Result<PriceDb, String> {
 
     if ok == 0 {
         return Err("nenhuma categoria baixada (sem internet ou liga inválida?)".into());
+    }
+    for v in db.uniques_by_base.values_mut() {
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
     db.fetched_at = now_secs();
     Ok(db)
@@ -284,7 +309,12 @@ fn cache_path() -> std::path::PathBuf {
 
 pub fn load_cache() -> Option<PriceDb> {
     let text = std::fs::read_to_string(cache_path()).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut db: PriceDb = serde_json::from_str(&text).ok()?;
+    // cache de versão antiga, sem as bases dos únicos: baixa de novo logo
+    if db.uniques_by_base.is_empty() || db.icons.is_empty() {
+        db.fetched_at = 0;
+    }
+    Some(db)
 }
 
 pub fn save_cache(db: &PriceDb) {

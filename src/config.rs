@@ -40,6 +40,12 @@ pub struct Config {
     pub runeshape_auto: bool,
     /// abre o launcher (janela de configurações) quando o programa inicia
     pub open_launcher: bool,
+    /// ritual: prende o preço em cima de cada item da janela de favores
+    pub ritual_pins: bool,
+    /// itens com preço do trade (brancos, mágicos, raros, gemas): só busca ao apertar o atalho
+    pub trade_on_hotkey: bool,
+    /// atalho que busca o preço no trade do item sob o mouse
+    pub hotkey_trade: String,
     /// atualizações: "ask" (avisa), "auto" (instala sozinho fora do jogo) ou "off"
     pub update_mode: String,
     pub trade_enabled: bool,
@@ -80,6 +86,9 @@ impl Default for Config {
             runeshape_max_items: 25,
             runeshape_auto: true,
             open_launcher: true,
+            ritual_pins: true,
+            trade_on_hotkey: true,
+            hotkey_trade: "Alt+F".into(),
             update_mode: "ask".into(),
             trade_enabled: true,
             trade_top_mods: 3,
@@ -151,6 +160,16 @@ runeshape_max_items = {runeshape_max_items}
 # Lê o lado esquerdo da tela ~1x por segundo enquanto o jogo está em foco.
 runeshape_auto = {runeshape_auto}
 
+# Ritual: com a janela de favores aberta, o preço de cada item em que você passa o mouse
+# fica preso em cima dele, e o mais valioso ganha destaque
+ritual_pins = {ritual_pins}
+
+# Itens cujo preço vem do trade (brancos, mágicos, raros, não identificados, gemas):
+# true = só busca quando você aperta o atalho (evita gastar o limite do trade à toa);
+# false = busca sozinho ao parar o mouse. Itens do poe.ninja sempre aparecem só com o mouse.
+trade_on_hotkey = {trade_on_hotkey}
+hotkey_trade = {hotkey_trade}
+
 # Abre a janela do launcher ao iniciar (depois ela fica no ícone da bandeja)
 open_launcher = {open_launcher}
 
@@ -197,6 +216,9 @@ debug = {debug}
         runeshape_max_items = c.runeshape_max_items,
         runeshape_auto = c.runeshape_auto,
         open_launcher = c.open_launcher,
+        ritual_pins = c.ritual_pins,
+        trade_on_hotkey = c.trade_on_hotkey,
+        hotkey_trade = q(&c.hotkey_trade),
         update_mode = q(&c.update_mode),
         trade_enabled = c.trade_enabled,
         trade_top_mods = c.trade_top_mods,
@@ -255,6 +277,27 @@ pub fn load() -> Config {
 }
 
 /// "F1".."F24" ou "0x7B" -> código de tecla virtual
+/// Atalho com modificadores: "Ctrl+F", "Alt+Shift+D", "F8". -> (ctrl, alt, shift, tecla virtual)
+pub fn parse_combo(s: &str) -> Option<(bool, bool, bool, i32)> {
+    let up = s.trim().to_ascii_uppercase();
+    let parts: Vec<&str> = up.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let (key, mods) = parts.split_last()?;
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    for m in mods {
+        match *m {
+            "CTRL" | "CONTROL" => ctrl = true,
+            "ALT" => alt = true,
+            "SHIFT" => shift = true,
+            _ => return None,
+        }
+    }
+    let vk = match key.as_bytes() {
+        [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => *c as i32,
+        _ => parse_hotkey(key)?,
+    };
+    Some((ctrl, alt, shift, vk))
+}
+
 pub fn parse_hotkey(s: &str) -> Option<i32> {
     let s = s.trim().to_ascii_uppercase();
     if let Some(hex) = s.strip_prefix("0X") {

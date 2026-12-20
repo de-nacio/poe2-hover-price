@@ -44,6 +44,10 @@ pub struct ItemInfo {
     pub mods: Vec<ModHit>,
     pub unidentified: bool,
     pub corrupted: bool,
+    /// "Item Level: 82"
+    pub item_level: Option<u32>,
+    /// "Quality: +20%"
+    pub quality: u32,
     /// distância do cabeçalho ao mouse (para competir com o reconhecimento por nome)
     pub dist: f32,
 }
@@ -300,8 +304,18 @@ pub fn analyze(
     let mut mods = Vec::new();
     let mut unidentified = false;
     let mut corrupted = false;
+    let mut item_level = None;
+    let mut quality = 0;
     for l in body {
         let n = normalize(&l.text);
+        if let Some(v) = property_number(&n, &["item level", "ltem level", "item levei"]) {
+            item_level = Some(v).filter(|v| (1..=100).contains(v));
+            continue;
+        }
+        if let Some(v) = property_number(&n, &["quality"]) {
+            quality = v.min(30);
+            continue;
+        }
         if n == "unidentified" {
             unidentified = true;
             continue;
@@ -327,6 +341,23 @@ pub fn analyze(
         mods,
         unidentified,
         corrupted,
+        item_level,
+        quality,
         dist,
     })
+}
+
+/// "item level 82" -> 82 (texto já normalizado; o OCR troca o por 0 e l/i por 1 nos números)
+fn property_number(norm: &str, prefixes: &[&str]) -> Option<u32> {
+    let rest = prefixes.iter().find_map(|p| norm.strip_prefix(p))?;
+    let word = rest.split_whitespace().next()?;
+    let digits: String = word
+        .chars()
+        .map(|c| match c {
+            'o' => '0',
+            'l' | 'i' => '1',
+            c => c,
+        })
+        .collect();
+    digits.parse().ok()
 }

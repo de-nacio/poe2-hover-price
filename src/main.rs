@@ -6,12 +6,14 @@
 
 mod config;
 mod gem;
+mod icons;
 mod item;
 mod matcher;
 mod moddata;
 mod ocr;
 mod overlay;
 mod prices;
+mod ritual;
 mod runeshape;
 mod trade;
 mod ui;
@@ -89,6 +91,7 @@ fn main() {
             println!("{} itens com preço na liga '{}'", db.items.len(), db.league);
         }
         Some("--runeshape-file") => cli_runeshape_file(&cfg, &args[1..]),
+        Some("--ritual-file") => cli_ritual_file(&cfg, &args[1..]),
         Some("--runeshapes") => {
             let db = load_db_blocking(&cfg);
             let gp = runeshape::GemPrices::load();
@@ -267,7 +270,11 @@ fn analyze(
 /// Qual leitura vale quando mais de uma achou algo.
 fn choose(priced: Option<Found>, item: Option<ItemInfo>, gem: Option<GemInfo>) -> Option<Detection> {
     let unique = item.as_ref().is_some_and(|i| i.rarity == Rarity::Unique);
-    let item = item.filter(|i| matches!(i.rarity, Rarity::Magic | Rarity::Rare));
+    // brancos, mágicos e raros; únicos só quando não identificados (sem nome não há preço direto)
+    let item = item.filter(|i| match i.rarity {
+        Rarity::Normal | Rarity::Magic | Rarity::Rare => true,
+        Rarity::Unique => i.unidentified,
+    });
     let (item_d, gem_d) = (item.as_ref().map(|i| i.dist), gem.as_ref().map(|g| g.dist));
     if let Some(p) = priced {
         // nome com preço no poe.ninja (único, gema bruta, suporte de linhagem...) ganha,
@@ -374,20 +381,67 @@ fn scan_rows(cfg: &Config, engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: O
 }
 
 /// Enquanto o jogo está em foco, procura a janela de runeshapes ~1× por segundo.
-fn spawn_rows_scanner(scfg: SharedCfg, active: Arc<AtomicBool>, tx: Sender<Vec<runeshape::Row>>) {
+/// Resultado da leitura periódica das janelas do jogo.
+enum Scan {
+    /// linhas da janela de runeshapes (vazio = fechada)
+    Rows(Vec<runeshape::Row>),
+    /// a janela de favores do ritual está aberta?
+    Ritual(bool),
+    /// grade do ritual lida: casas ocupadas e itens reconhecidos pelo ícone (com valor)
+    RitualItems(ritual::Grid, Vec<bool>, Vec<(ritual::Found, f64)>),
+}
+
+/// A janela "Favours" do ritual está na tela?
+/// Procura o título da janela de favores; devolve onde ele está na tela.
+fn scan_ritual(engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Option<(f32, f32, bool)> {
+    let (x, y, w, h) = rect;
+    let img = match raw {
+        Some(r) => r,
+        None => win::capture(x, y, w, h).ok()?,
+    };
+    let lines = engine.recognize(&img, w, h).ok()?;
+    ritual::anchor(&lines, x as f32, y as f32)
+}
+
+/// Lê a grade do ritual e reconhece os itens pelo ícone. `img` é o pedaço da tela em `rect`.
+fn read_ritual_grid(
+    db: &PriceDb,
+    icons: &icons::IconDb,
+    img: &[u8],
+    rect: (i32, i32, i32, i32),
+    anchor: (f32, f32, bool),
+    screen_h: f32,
+) -> Option<(ritual::Grid, Vec<bool>, Vec<(ritual::Found, f64)>)> {
+    let im = ritual::Img { px: img, w: rect.2 as usize, h: rect.3 as usize, ox: rect.0, oy: rect.1 };
+    let g = ritual::find_grid(&im, anchor, screen_h)?;
+    let occ = ritual::occupancy(&im, &g)?;
+    let found = ritual::match_items(&im, &g, &occ, &icons.icons)
+        .into_iter()
+        .filter_map(|f| {
+            let v = db.items.get(&prices::normalize(&f.name))?.min;
+            Some((f, v))
+        })
+        .collect();
+    Some((g, occ, found))
+}
+
+fn spawn_rows_scanner(scfg: SharedCfg, shared: SharedDb, icons: icons::SharedIcons, active: Arc<AtomicBool>, tx: Sender<Scan>) {
     std::thread::spawn(move || {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         let mut engine: Option<(String, ocr::Ocr)> = None;
         let mut found = false;
+        // última grade lida (para não ler com o tooltip de um item cobrindo a grade)
+        let mut last_grid: Option<(ritual::Grid, Vec<bool>)> = None;
         loop {
             std::thread::sleep(Duration::from_millis(if found { 700 } else { 1100 }));
             let cfg = scfg.read().unwrap().clone();
-            if !active.load(Ordering::Relaxed) || !cfg.runeshape_auto {
+            if !active.load(Ordering::Relaxed) || (!cfg.runeshape_auto && !cfg.ritual_pins) {
                 if found {
                     found = false;
-                    let _ = tx.send(Vec::new());
+                    let _ = tx.send(Scan::Rows(Vec::new()));
+                    let _ = tx.send(Scan::Ritual(false));
                 }
                 continue;
             }
@@ -399,10 +453,44 @@ fn spawn_rows_scanner(scfg: SharedCfg, active: Arc<AtomicBool>, tx: Sender<Vec<r
             unsafe {
                 let _ = GetCursorPos(&mut p);
             }
-            let rows = scan_rows(&cfg, e, rows_rect(win::monitor_rect(p)), None);
-            found = !rows.is_empty();
-            if tx.send(rows).is_err() {
-                return;
+            let m = win::monitor_rect(p);
+            found = false;
+            if cfg.runeshape_auto {
+                let rows = scan_rows(&cfg, e, rows_rect(m), None);
+                found |= !rows.is_empty();
+                if tx.send(Scan::Rows(rows)).is_err() {
+                    return;
+                }
+            }
+            if cfg.ritual_pins {
+                let anchor = scan_ritual(e, ritual::title_rect(m), None);
+                found |= anchor.is_some();
+                if tx.send(Scan::Ritual(anchor.is_some())).is_err() {
+                    return;
+                }
+                // mouse em cima de um item da grade: o tooltip cobre parte dela, espera sair
+                let hovering = last_grid
+                    .as_ref()
+                    .is_some_and(|(g, occ)| g.cell_at(p.x, p.y).is_some_and(|(c, r)| occ[r * ritual::COLS + c]));
+                if let (Some(a), false) = (anchor, hovering) {
+                    let rect = ritual::grid_capture_rect(a, m);
+                    if let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) {
+                        let db = shared.read().unwrap().clone();
+                        let ic = icons.read().unwrap().clone();
+                        let t = Instant::now();
+                        if let Some((g, occ, items)) = read_ritual_grid(&db, &ic, &img, rect, a, (m.bottom - m.top) as f32) {
+                            if cfg.debug {
+                                println!("[ritual] grade lida em {} ms: {} itens reconhecidos", t.elapsed().as_millis(), items.len());
+                            }
+                            last_grid = Some((g, occ.clone()));
+                            if tx.send(Scan::RitualItems(g, occ, items)).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                } else if anchor.is_none() {
+                    last_grid = None;
+                }
             }
         }
     });
@@ -441,6 +529,30 @@ fn row_lines(cfg: &Config, db: &PriceDb, gp: &runeshape::GemPrices, rows: &[rune
         })
         .collect();
     (lines, right + 18, top)
+}
+
+/// Tamanho aproximado de uma casa da grade do jogo (~5% da altura do monitor).
+fn cell_size(p: POINT) -> i32 {
+    let m = win::monitor_rect(p);
+    ((m.bottom - m.top) * 5 / 100).max(20)
+}
+
+/// Etiquetas do ritual: o preço de cada item preso onde ele está; o mais valioso em destaque.
+fn pin_lines(cfg: &Config, db: &PriceDb, pins: &ritual::Pins) -> Vec<(i32, i32, Line)> {
+    let best = pins.best();
+    pins.items
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let text = prices::fmt_value(db, p.value, &cfg.display_currency);
+            let line = if best == Some(i) {
+                Line::small(format!("★ {text}"), value_color(db, p.value)).hl()
+            } else {
+                Line::small(text, value_color(db, p.value))
+            };
+            (p.x, p.y, line)
+        })
+        .collect()
 }
 
 /// Uma busca de gema de runeshape a cada tanto, em segundo plano: ~15 de 30 buscas a cada
@@ -593,13 +705,12 @@ fn trade_head(db: &PriceDb, mode: &str, t: &TradeOut) -> Line {
     }
 }
 
-fn gem_lines(cfg: &Config, db: &PriceDb, g: &GemInfo, trade: Option<&TradeOut>, used: usize, searching: bool) -> Vec<Line> {
+fn gem_lines(cfg: &Config, db: &PriceDb, g: &GemInfo, trade: Option<&TradeOut>, used: usize, wait: Wait) -> Vec<Line> {
     let mode = cfg.display_currency.as_str();
     let head = match trade {
         Some(t) => trade_head(db, mode, t),
         None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
-        None if searching => Line::big("buscando no trade…", GRAY),
-        None => Line::big("…", GRAY),
+        None => wait_head(cfg, wait),
     };
     let mut desc = g.name.clone();
     if g.level > 0 {
@@ -636,10 +747,10 @@ enum Target {
 }
 
 impl Target {
-    fn lines(&self, cfg: &Config, db: &PriceDb, trade: Option<&TradeOut>, used: usize, searching: bool) -> Vec<Line> {
+    fn lines(&self, cfg: &Config, db: &PriceDb, trade: Option<&TradeOut>, used: usize, wait: Wait) -> Vec<Line> {
         match self {
-            Target::Item(it) => item_lines(cfg, db, it, trade, used, searching),
-            Target::Gem(g) => gem_lines(cfg, db, g, trade, used, searching),
+            Target::Item(it) => item_lines(cfg, db, it, trade, used, wait),
+            Target::Gem(g) => gem_lines(cfg, db, g, trade, used, wait),
         }
     }
 
@@ -655,39 +766,100 @@ impl Target {
     }
 }
 
+fn wait_head(cfg: &Config, wait: Wait) -> Line {
+    match wait {
+        Wait::Searching => Line::big("buscando no trade…", GRAY),
+        Wait::Hotkey => Line::big(format!("{}: buscar preço", cfg.hotkey_trade), GOLD),
+        Wait::Idle => Line::big("…", GRAY),
+    }
+}
+
+/// Branco, não identificado ou sem mods reconhecidos: busca pela base em vez dos mods.
+fn uses_base_search(it: &ItemInfo, top_n: usize) -> bool {
+    it.rarity == Rarity::Normal || it.unidentified || it.top_mods(top_n).is_empty()
+}
+
+/// Único não identificado: quais únicos essa base pode ser, do mais caro ao mais barato.
+fn unid_unique_lines(db: &PriceDb, mode: &str, it: &ItemInfo) -> Vec<Line> {
+    let Some(list) = db.uniques_by_base.get(&prices::normalize(&it.base)).filter(|v| !v.is_empty()) else {
+        return vec![
+            Line::big("único não identificado", GRAY),
+            Line::small(format!("{} · sem únicos com preço nessa base", it.base), GRAY),
+        ];
+    };
+    let (hi, lo) = (list[0].1, list[list.len() - 1].1);
+    let head = if list.len() == 1 || (hi - lo).abs() < f64::EPSILON {
+        Line::big(prices::fmt_value(db, hi, mode), value_color(db, hi))
+    } else {
+        Line::big(format!("{} – {}", prices::fmt_value(db, lo, mode), prices::fmt_value(db, hi, mode)), value_color(db, hi))
+    };
+    let mut lines = vec![
+        head,
+        Line::small(format!("Único não identificado · {} · pode ser:", it.base), GRAY),
+    ];
+    for (name, v) in list.iter().take(5) {
+        lines.push(Line::small(format!("{}   {name}", prices::fmt_value(db, *v, mode)), value_color(db, *v)));
+    }
+    if list.len() > 5 {
+        lines.push(Line::small(format!("+ {} mais baratos", list.len() - 5), GRAY));
+    }
+    lines
+}
+
 fn item_lines(
     cfg: &Config,
     db: &PriceDb,
     it: &ItemInfo,
     trade: Option<&TradeOut>,
     used: usize,
-    searching: bool,
+    wait: Wait,
 ) -> Vec<Line> {
     let mode = cfg.display_currency.as_str();
+    if it.rarity == Rarity::Unique {
+        return unid_unique_lines(db, mode, it);
+    }
     let top = it.top_mods(cfg.trade_top_mods);
+    let base_search = uses_base_search(it, cfg.trade_top_mods);
     let head = match trade {
         Some(t) => trade_head(db, mode, t),
-        None if it.unidentified => Line::big("não identificado", GRAY),
-        None if top.is_empty() => Line::big("mods não reconhecidos", GRAY),
         None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
-        None if searching => Line::big("buscando no trade…", GRAY),
-        None => Line::big("…", GRAY),
+        None => wait_head(cfg, wait),
     };
     let mut lines = vec![head];
-    let mut info = format!("{} {}", it.rarity.label(), it.base);
-    if let Some(TradeOut::Prices { prices, total, .. }) = trade {
-        info.push_str(&format!(" · {total} anúncios"));
-        if let Some(min) = prices.first() {
-            info.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
-        }
-        if used > 0 && used < top.len() {
-            info.push_str(&format!(" · busca com {used} de {} mods", top.len()));
-        }
+    let mut info = format!("{}{} {}", it.rarity.label(), if it.unidentified { " não id." } else { "" }, it.base);
+    if let Some(l) = it.item_level {
+        info.push_str(&format!(" · ilvl {l}"));
+    }
+    if it.quality > 0 {
+        info.push_str(&format!(" · {}%", it.quality));
     }
     if it.corrupted {
         info.push_str(" · corrompido");
     }
     lines.push(Line::small(info, GRAY));
+    if let Some(TradeOut::Prices { prices, total, .. }) = trade {
+        let mut stats = format!("{total} anúncios");
+        if let Some(min) = prices.first() {
+            stats.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
+        }
+        if base_search {
+            stats.push_str(match used {
+                3 => " · busca: base, ilvl e qualidade",
+                2 if it.item_level.is_some() => " · busca: base e ilvl",
+                2 => " · busca: base e qualidade",
+                _ if it.item_level.is_some() || it.quality > 0 => " · busca só pela base",
+                _ => " · busca pela base",
+            });
+        } else if used > 0 && used < top.len() {
+            stats.push_str(&format!(" · busca com {used} de {} mods", top.len()));
+        }
+        lines.push(Line::small(stats, GRAY));
+    } else if base_search && !it.unidentified && it.rarity != Rarity::Normal {
+        lines.push(Line::small("mods não reconhecidos: preço da base", GRAY));
+    }
+    if base_search {
+        return lines;
+    }
     for (i, m) in top.iter().enumerate() {
         let approx = if m.approx { " ~" } else { "" };
         let unused = used > 0 && i >= used && trade.is_some();
@@ -744,20 +916,41 @@ fn remember(history: &mut Vec<Seen>, entry: PriceEntry, stack: u32) {
 
 struct Key {
     vk: i32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
     down: bool,
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
 }
 
 impl Key {
     fn new(name: &str) -> Option<Self> {
-        config::parse_hotkey(name).map(|vk| Self { vk, down: false })
+        config::parse_combo(name).map(|(ctrl, alt, shift, vk)| Self { vk, ctrl, alt, shift, down: false })
     }
-    /// true na transição solta -> apertada
+    /// true na transição solta -> apertada (com os modificadores pedidos apertados)
     fn pressed(&mut self) -> bool {
-        let now = unsafe { GetAsyncKeyState(self.vk) } as u16 & 0x8000 != 0;
-        let hit = now && !self.down;
+        let now = key_down(self.vk);
+        let hit = now
+            && !self.down
+            && key_down(0x11) == self.ctrl // VK_CONTROL
+            && key_down(0x12) == self.alt // VK_MENU
+            && (!self.shift || key_down(0x10)); // VK_SHIFT
         self.down = now;
         hit
     }
+}
+
+/// Estado da busca no trade de um item em exibição (para o rótulo).
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    /// buscando agora
+    Searching,
+    /// esperando o atalho
+    Hotkey,
+    Idle,
 }
 
 fn dist(a: POINT, b: POINT) -> i32 {
@@ -773,6 +966,8 @@ struct ShownItem {
     queries: Vec<(usize, Value)>,
     next_try: Instant,
     in_flight: bool,
+    /// a busca foi pedida (atalho), ou não precisa de atalho
+    armed: bool,
 }
 
 /// Texto do botão/menu de atualizar (None = nada a atualizar ou já atualizando).
@@ -817,6 +1012,7 @@ struct Hotkeys {
     panel: Option<Key>,
     clear: Option<Key>,
     runes: Option<Key>,
+    trade: Option<Key>,
 }
 
 impl Hotkeys {
@@ -826,6 +1022,7 @@ impl Hotkeys {
             panel: Key::new(&cfg.hotkey_panel),
             clear: Key::new(&cfg.hotkey_clear),
             runes: Key::new(&cfg.hotkey_runeshape),
+            trade: Key::new(&cfg.hotkey_trade),
         }
     }
 }
@@ -900,8 +1097,15 @@ fn run(mut cfg: Config) {
     let rs: SharedRs = Arc::new(RwLock::new(runeshape::GemPrices::load()));
     spawn_trade(scfg.clone(), shared.clone(), rs.clone(), trade_rx, tres_tx);
     let rows_active = Arc::new(AtomicBool::new(false));
-    let (rows_tx, rows_rx) = mpsc::channel::<Vec<runeshape::Row>>();
-    spawn_rows_scanner(scfg.clone(), rows_active.clone(), rows_tx);
+    let (rows_tx, rows_rx) = mpsc::channel::<Scan>();
+    // ritual: preços presos nos itens da janela de favores
+    let mut ritual_open = false;
+    let mut ritual_missing = 0u32;
+    let mut pins = ritual::Pins::default();
+    let mut pins_dirty = false;
+    let icon_db: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
+    icons::spawn_builder(shared.clone(), icon_db.clone());
+    spawn_rows_scanner(scfg.clone(), shared.clone(), icon_db.clone(), rows_active.clone(), rows_tx);
     let mut rows: Vec<runeshape::Row> = Vec::new();
     let mut rows_missing = 0u32;
     let mut rows_drawn = Instant::now();
@@ -962,6 +1166,8 @@ fn run(mut cfg: Config) {
     let mut focus_ok = false;
     let mut focus_checked = Instant::now() - Duration::from_secs(1);
     let mut shown: Option<ShownItem> = None;
+    // atalho do trade apertado antes de o item ser lido: vale para a próxima leitura
+    let mut arm_until: Option<Instant> = None;
 
     loop {
         Overlay::pump();
@@ -970,6 +1176,24 @@ fn run(mut cfg: Config) {
         let mut toggle_panel = keys.panel.as_mut().is_some_and(Key::pressed);
         let mut clear = keys.clear.as_mut().is_some_and(Key::pressed);
         let mut toggle_runes = keys.runes.as_mut().is_some_and(Key::pressed);
+        if keys.trade.as_mut().is_some_and(Key::pressed) && !paused {
+            match shown.as_mut() {
+                // item já na tela esperando o atalho: busca agora
+                Some(s) if ov.label_visible && !s.queries.is_empty() && s.trade.is_none() => {
+                    if !s.armed {
+                        s.armed = true;
+                        s.next_try = Instant::now();
+                        let lines = s.item.lines(&cfg, &shared.read().unwrap(), None, s.used, Wait::Searching);
+                        ov.show_label(lines, anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
+                    }
+                }
+                // ainda lendo (ou nada na tela): a busca sai quando o item for reconhecido
+                _ => {
+                    arm_until = Some(Instant::now() + Duration::from_secs(3));
+                    last_move = Instant::now() - dwell;
+                }
+            }
+        }
 
         for cmd in ui::take() {
             match cmd {
@@ -1151,7 +1375,36 @@ fn run(mut cfg: Config) {
 
         // Janela de runeshapes do jogo: preço ao lado de cada linha
         let mut rows_changed = false;
-        while let Ok(found) = rows_rx.try_recv() {
+        while let Ok(msg) = rows_rx.try_recv() {
+            let found = match msg {
+                Scan::Rows(r) => r,
+                Scan::RitualItems(g, occ, items) => {
+                    if ritual_open {
+                        pins.set_auto(&g, &occ, items);
+                        pins_dirty = true;
+                    }
+                    continue;
+                }
+                Scan::Ritual(open) => {
+                    if open {
+                        ritual_missing = 0;
+                        if !ritual_open {
+                            ritual_open = true;
+                            println!("[ritual] janela de favores aberta");
+                        }
+                    } else if ritual_open {
+                        // o tooltip do item pode cobrir o título: só fecha depois de algumas faltas
+                        ritual_missing += 1;
+                        if ritual_missing >= 4 {
+                            ritual_open = false;
+                            pins.clear();
+                            pins_dirty = true;
+                            println!("[ritual] janela de favores fechada");
+                        }
+                    }
+                    continue;
+                }
+            };
             if found.is_empty() {
                 // o tooltip do mouse pode cobrir a janela por um instante: só some na 2ª falta
                 rows_missing += 1;
@@ -1173,6 +1426,13 @@ fn run(mut cfg: Config) {
                 rows_changed = true;
             }
         }
+        if !ritual_open || paused || !focus_ok || pins.items.is_empty() {
+            ov.hide_pins();
+        } else if pins_dirty || !ov.pins_visible {
+            let db = shared.read().unwrap().clone();
+            ov.show_pins(pin_lines(&cfg, &db, &pins));
+        }
+        pins_dirty = false;
         if rows.is_empty() {
             ov.hide_rows();
         } else if rows_changed || rows_drawn.elapsed() > Duration::from_secs(2) {
@@ -1220,6 +1480,10 @@ fn run(mut cfg: Config) {
                     anchor = pos;
                     shown = None;
                     ov.show_label(label_lines(&cfg, &db, &f), label_at.0, label_at.1);
+                    if ritual_open {
+                        pins.add(&f.entry.name, f.entry.min * f.stack.unwrap_or(1) as f64, pos.x, pos.y, cell_size(pos));
+                        pins_dirty = true;
+                    }
                     remember(&mut history, f.entry, f.stack.unwrap_or(1));
                     panel_dirty = true;
                 }
@@ -1230,11 +1494,29 @@ fn run(mut cfg: Config) {
                             println!("    T{}/{} {}{}", m.tier, m.ntiers, m.text, if m.approx { " ~" } else { "" });
                         }
                     }
-                    let queries = if cfg.trade_enabled && !it.unidentified {
-                        trade::build_queries(&it, cfg.trade_top_mods, &cfg.trade_status)
-                    } else {
+                    let queries = if !cfg.trade_enabled || it.rarity == Rarity::Unique {
                         Vec::new()
+                    } else if uses_base_search(&it, cfg.trade_top_mods) {
+                        trade::build_base_queries(&it, &cfg.trade_status)
+                    } else {
+                        trade::build_queries(&it, cfg.trade_top_mods, &cfg.trade_status)
                     };
+                    // único não identificado: faixa de preço dos únicos dessa base (poe.ninja)
+                    if it.rarity == Rarity::Unique {
+                        if let Some(&(_, low)) = db.uniques_by_base.get(&prices::normalize(&it.base)).and_then(|v| v.last()) {
+                            let name = format!("Único não id. {}", it.base);
+                            if ritual_open {
+                                pins.add(&name, low, pos.x, pos.y, cell_size(pos));
+                                pins_dirty = true;
+                            }
+                            remember(
+                                &mut history,
+                                PriceEntry { name, category: "unid".into(), min: low, max: low, listings: None },
+                                1,
+                            );
+                            panel_dirty = true;
+                        }
+                    }
                     target = Some((Target::Item(it), queries));
                 }
                 Some(Detection::Gem(g)) => {
@@ -1264,16 +1546,27 @@ fn run(mut cfg: Config) {
                 let prev = shown.as_ref().filter(|s| s.key.is_some() && s.key == key);
                 let keep = prev.and_then(|s| s.trade.clone());
                 let used = prev.map_or(0, |s| s.used);
-                let searching = !queries.is_empty() && keep.is_none();
-                ov.show_label(t.lines(&cfg, &db, keep.as_ref(), used, searching), label_at.0, label_at.1);
+                // com "só no atalho": busca se o atalho foi apertado agora há pouco, ou se já
+                // tinha sido pedida para este mesmo item
+                let asked = arm_until.is_some_and(|t| Instant::now() <= t);
+                // no ritual a busca sai sozinha (poucos itens, e o preço fica preso na grade)
+                let armed = !cfg.trade_on_hotkey || asked || ritual_open || prev.is_some_and(|s| s.armed);
+                arm_until = None;
+                let wait = match (queries.is_empty() || keep.is_some(), armed) {
+                    (true, _) => Wait::Idle,
+                    (false, true) => Wait::Searching,
+                    (false, false) => Wait::Hotkey,
+                };
+                ov.show_label(t.lines(&cfg, &db, keep.as_ref(), used, wait), label_at.0, label_at.1);
                 shown = Some(ShownItem {
                     item: t,
                     key,
                     queries,
                     used,
                     trade: keep,
-                    next_try: Instant::now() + trade_dwell,
+                    next_try: Instant::now() + if asked { Duration::ZERO } else { trade_dwell },
                     in_flight: false,
+                    armed,
                 });
             }
         }
@@ -1281,6 +1574,7 @@ fn run(mut cfg: Config) {
         // Dispara a busca no trade se o mouse continua no item
         if let Some(s) = shown.as_mut() {
             if ov.label_visible
+                && s.armed
                 && !s.in_flight
                 && !matches!(s.trade, Some(TradeOut::Prices { .. }) | Some(TradeOut::Error(_)))
                 && Instant::now() >= s.next_try
@@ -1305,6 +1599,10 @@ fn run(mut cfg: Config) {
                 s.next_try = Instant::now() + Duration::from_secs(secs);
             }
             if let Some(v) = tr.out.estimate() {
+                if ritual_open {
+                    pins.add(&s.item.history_name(), v, anchor.x, anchor.y, cell_size(anchor));
+                    pins_dirty = true;
+                }
                 let total = if let TradeOut::Prices { total, .. } = &tr.out { *total } else { 0 };
                 remember(
                     &mut history,
@@ -1322,7 +1620,7 @@ fn run(mut cfg: Config) {
             s.trade = Some(tr.out);
             s.used = tr.used;
             if ov.label_visible {
-                let lines = s.item.lines(&cfg, &db, s.trade.as_ref(), s.used, false);
+                let lines = s.item.lines(&cfg, &db, s.trade.as_ref(), s.used, Wait::Idle);
                 ov.show_label(lines, anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
             } else {
                 shown = None;
@@ -1398,15 +1696,23 @@ fn print_analysis(cfg: &Config, db: &PriceDb, a: &Analysis, ms: u128) {
             }
             let top = it.top_mods(cfg.trade_top_mods);
             println!("   top {}: {}", top.len(), top.iter().map(|m| format!("T{} {}", m.tier, m.text)).collect::<Vec<_>>().join(" | "));
-            if cfg.trade_enabled && !it.unidentified {
-                let queries = trade::build_queries(it, cfg.trade_top_mods, &cfg.trade_status);
+            println!("   ilvl {:?} · qualidade {} · não identificado: {}", it.item_level, it.quality, it.unidentified);
+            if it.rarity == Rarity::Unique {
+                let lines = item_lines(cfg, db, it, None, 0, Wait::Idle);
+                println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
+            } else if cfg.trade_enabled {
+                let queries = if uses_base_search(it, cfg.trade_top_mods) {
+                    trade::build_base_queries(it, &cfg.trade_status)
+                } else {
+                    trade::build_queries(it, cfg.trade_top_mods, &cfg.trade_status)
+                };
                 if !queries.is_empty() {
                     let mut t = trade::Trade::new(cfg.trade_cache_minutes);
                     let (out, used) = run_queries(&mut t, db, &queries);
                     if let TradeOut::Prices { url, total, .. } = &out {
                         println!("   busca com {used} mods: {total} anúncios · {url}");
                     }
-                    let lines = item_lines(cfg, db, it, Some(&out), used, false);
+                    let lines = item_lines(cfg, db, it, Some(&out), used, Wait::Idle);
                     println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
                 }
             }
@@ -1432,7 +1738,7 @@ fn print_analysis(cfg: &Config, db: &PriceDb, a: &Analysis, ms: u128) {
                     };
                     println!("   busca ({what}): {total} anúncios · {url}");
                 }
-                let lines = gem_lines(cfg, db, g, Some(&out), used, false);
+                let lines = gem_lines(cfg, db, g, Some(&out), used, Wait::Idle);
                 println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
             }
         }
@@ -1463,6 +1769,111 @@ fn init_ocr(cfg: &Config) -> Option<(PriceDb, Option<Arc<ModIndex>>, ocr::Ocr)> 
 }
 
 /// Testa a leitura da janela de runeshapes num print da tela inteira.
+/// Teste do ritual num print: detecta a janela de favores e, com pinos "x,y,nome,valor",
+/// desenha os preços presos por cima e salva em <saída.bmp>.
+fn cli_ritual_file(cfg: &Config, args: &[String]) {
+    let Some(path) = args.first() else {
+        return eprintln!("uso: --ritual-file <print> [saída.bmp x,y,nome,valor ...]");
+    };
+    let Some((db, _, engine)) = init_ocr(cfg) else { return };
+    let (mut img, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let (x, y, cw, ch) = ritual::title_rect(m);
+    let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        let start = ((row * w + x) * 4) as usize;
+        crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
+    }
+    let t = Instant::now();
+    let anchor = scan_ritual(&engine, (x, y, cw, ch), Some(crop));
+    println!(
+        "área {x},{y} {cw}x{ch} · janela de favores: {} ({} ms) · título em {:?}",
+        if anchor.is_some() { "ABERTA" } else { "não achei" },
+        t.elapsed().as_millis(),
+        anchor
+    );
+    let mut pins = ritual::Pins::default();
+    if let Some(a) = anchor {
+        let shared_icons: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
+        let db_arc = Arc::new(db.clone());
+        if shared_icons.read().unwrap().icons.len() < db_arc.icons.len() / 2 {
+            println!("baixando os ícones do poe.ninja ({})...", db_arc.icons.len());
+            let n = icons::update(&db_arc, &shared_icons, &mut Default::default());
+            println!("{n} ícones baixados");
+        }
+        let ic = shared_icons.read().unwrap().clone();
+        let rect = ritual::grid_capture_rect(a, m);
+        let mut gimg = Vec::with_capacity((rect.2 * rect.3 * 4) as usize);
+        for row in rect.1..rect.1 + rect.3 {
+            let start = ((row * w + rect.0) * 4) as usize;
+            gimg.extend_from_slice(&img[start..start + (rect.2 * 4) as usize]);
+        }
+        let t = Instant::now();
+        match read_ritual_grid(&db, &ic, &gimg, rect, a, h as f32) {
+            Some((g, occ, items)) => {
+                println!(
+                    "grade: canto {:.1},{:.1} · casa {:.1} px · {} casas ocupadas · {} ms",
+                    g.x0,
+                    g.y0,
+                    g.cell,
+                    occ.iter().filter(|o| **o).count(),
+                    t.elapsed().as_millis()
+                );
+                for r in 0..ritual::ROWS {
+                    println!("  {}", (0..ritual::COLS).map(|c| if occ[r * ritual::COLS + c] { '#' } else { '.' }).collect::<String>());
+                }
+                for (f, v) in &items {
+                    println!(
+                        "  {:>5.1}  {} ({},{}) {}x{} = {}",
+                        f.score,
+                        f.name,
+                        f.c,
+                        f.r,
+                        f.w,
+                        f.h,
+                        prices::fmt_value(&db, *v, &cfg.display_currency)
+                    );
+                }
+                pins.set_auto(&g, &occ, items);
+            }
+            None => println!("grade não encontrada"),
+        }
+    }
+    let Some(out) = args.get(1) else { return };
+    let cell = (h * 5 / 100).max(20);
+    for spec in &args[2..] {
+        let p: Vec<&str> = spec.splitn(4, ',').collect();
+        if let [px, py, name, v] = p[..] {
+            if let (Ok(px), Ok(py), Ok(v)) = (px.parse(), py.parse(), v.parse()) {
+                pins.add(name, v, px, py, cell);
+            }
+        }
+    }
+    for (px, py, line) in pin_lines(cfg, &db, &pins) {
+        let (col, pw, ph) = overlay::render(std::slice::from_ref(&line));
+        let (ox, oy) = (px - pw / 2, py - ph / 2);
+        for r in 0..ph {
+            for c in 0..pw {
+                let (dx, dy) = (ox + c, oy + r);
+                if dx < 0 || dy < 0 || dx >= w || dy >= h {
+                    continue;
+                }
+                let s = ((r * pw + c) * 4) as usize;
+                let d = ((dy * w + dx) * 4) as usize;
+                img[d..d + 3].copy_from_slice(&col[s..s + 3]);
+                img[d + 3] = 255;
+            }
+        }
+    }
+    match win::save_bmp(std::path::Path::new(out), &img, w, h) {
+        Ok(()) => println!("imagem com os preços: {out}"),
+        Err(e) => eprintln!("erro salvando {out}: {e}"),
+    }
+}
+
 fn cli_runeshape_file(cfg: &Config, args: &[String]) {
     let Some(path) = args.first() else {
         return eprintln!("uso: --runeshape-file <print da tela inteira>");

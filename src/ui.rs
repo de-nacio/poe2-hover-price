@@ -512,9 +512,10 @@ fn rows(leagues: &[String]) -> Vec<Row> {
             "Atualizações",
             pick(&[("ask", "avisar"), ("auto", "instalar sozinho"), ("off", "desligado")]),
         ),
-        r(0, "", "Runeshapes da expedição", Kind::Header),
-        r(0, "runeshape_auto", "Preço ao lado da janela do jogo", Kind::Check),
-        r(0, "runeshape_max_items", "Itens na lista completa", Kind::Num(5, 80)),
+        r(0, "", "Expedição e ritual", Kind::Header),
+        r(0, "runeshape_auto", "Preço ao lado dos runeshapes", Kind::Check),
+        r(0, "runeshape_max_items", "Itens na lista de runeshapes", Kind::Num(5, 80)),
+        r(0, "ritual_pins", "Preço preso nos favores do ritual", Kind::Check),
         r(1, "", "Leitura da tela (OCR)", Kind::Header),
         r(
             1,
@@ -533,6 +534,13 @@ fn rows(leagues: &[String]) -> Vec<Row> {
         r(1, "debug", "Log detalhado (debug)", Kind::Check),
         r(1, "", "Itens mágicos, raros e gemas", Kind::Header),
         r(1, "trade_enabled", "Buscar preço no trade oficial", Kind::Check),
+        r(1, "trade_on_hotkey", "Só buscar ao apertar o atalho", Kind::Check),
+        r(
+            1,
+            "hotkey_trade",
+            "Atalho da busca no trade",
+            pick(&[("Alt+F", "Alt+F"), ("Alt+D", "Alt+D"), ("Ctrl+F", "Ctrl+F"), ("Ctrl+D", "Ctrl+D"), ("F5", "F5")]),
+        ),
         r(
             1,
             "trade_top_mods",

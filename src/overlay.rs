@@ -59,8 +59,14 @@ const LABEL: usize = 0;
 const PANEL: usize = 1;
 const RUNES: usize = 2;
 const ROWS: usize = 3;
+/// preços presos nos itens (ritual): janela transparente com várias etiquetas
+const PINS: usize = 4;
 static CONTENT: [Mutex<Vec<Line>>; 4] =
     [Mutex::new(Vec::new()), Mutex::new(Vec::new()), Mutex::new(Vec::new()), Mutex::new(Vec::new())];
+/// etiquetas da janela PINS: retângulo (coordenadas da janela) e texto
+static PIN_BOXES: Mutex<Vec<(RECT, Line)>> = Mutex::new(Vec::new());
+/// cor que fica transparente na janela PINS
+const KEY: u32 = 0x00FF_00FF;
 static FONTS: OnceLock<(usize, usize)> = OnceLock::new();
 static REGISTER: Once = Once::new();
 const CLASS: PCWSTR = w!("poe2_hover_price_overlay");
@@ -158,6 +164,27 @@ pub fn render(lines: &[Line]) -> (Vec<u8>, i32, i32) {
     }
 }
 
+/// Janela PINS: fundo transparente (cor-chave) e uma etiqueta por item.
+unsafe fn paint_pins(hwnd: HWND, hdc: HDC) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let key = CreateSolidBrush(COLORREF(KEY));
+    FillRect(hdc, &rc, key);
+    let _ = DeleteObject(key);
+    let boxes = PIN_BOXES.lock().map(|g| g.clone()).unwrap_or_default();
+    for (r, line) in &boxes {
+        let _ = SetViewportOrgEx(hdc, r.left, r.top, None);
+        draw(hdc, &RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top }, std::slice::from_ref(line));
+    }
+    let _ = SetViewportOrgEx(hdc, 0, 0, None);
+}
+
+/// Tamanho de uma etiqueta de uma linha só.
+pub fn pin_size(line: &Line) -> (i32, i32) {
+    let (w, h, _) = measure(std::slice::from_ref(line));
+    (w, h)
+}
+
 unsafe fn draw(hdc: HDC, rc: &RECT, lines: &[Line]) {
     let rc = *rc;
     let bg = CreateSolidBrush(COLORREF(BG));
@@ -188,10 +215,14 @@ unsafe fn draw(hdc: HDC, rc: &RECT, lines: &[Line]) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
-            let idx = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize).min(ROWS);
+            let idx = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            paint(hwnd, hdc, idx);
+            if idx == PINS {
+                paint_pins(hwnd, hdc);
+            } else {
+                paint(hwnd, hdc, idx.min(ROWS));
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -205,10 +236,12 @@ pub struct Overlay {
     panel: HWND,
     runes: HWND,
     rows: HWND,
+    pins: HWND,
     pub label_visible: bool,
     pub panel_visible: bool,
     pub runes_visible: bool,
     pub rows_visible: bool,
+    pub pins_visible: bool,
 }
 
 impl Overlay {
@@ -228,11 +261,15 @@ impl Overlay {
             let panel = Self::create(hinst, PANEL)?;
             let runes = Self::create(hinst, RUNES)?;
             let rows = Self::create(hinst, ROWS)?;
+            let pins = Self::create(hinst, PINS)?;
+            SetLayeredWindowAttributes(pins, COLORREF(KEY), 235, LWA_COLORKEY | LWA_ALPHA)?;
             Ok(Self {
                 label,
                 panel,
                 runes,
                 rows,
+                pins,
+                pins_visible: false,
                 label_visible: false,
                 panel_visible: false,
                 runes_visible: false,
@@ -351,6 +388,52 @@ impl Overlay {
                 let _ = ShowWindow(self.rows, SW_HIDE);
             }
             self.rows_visible = false;
+        }
+    }
+
+    /// Etiquetas presas na tela: (x, y) é o centro de cada uma, em pixels da tela.
+    pub fn show_pins(&mut self, pins: Vec<(i32, i32, Line)>) {
+        if pins.is_empty() {
+            return self.hide_pins();
+        }
+        let rects: Vec<(RECT, Line)> = pins
+            .into_iter()
+            .map(|(x, y, l)| {
+                let (w, h) = pin_size(&l);
+                (RECT { left: x - w / 2, top: y - h / 2, right: x - w / 2 + w, bottom: y - h / 2 + h }, l)
+            })
+            .collect();
+        let left = rects.iter().map(|(r, _)| r.left).min().unwrap_or(0);
+        let top = rects.iter().map(|(r, _)| r.top).min().unwrap_or(0);
+        let right = rects.iter().map(|(r, _)| r.right).max().unwrap_or(0);
+        let bottom = rects.iter().map(|(r, _)| r.bottom).max().unwrap_or(0);
+        if let Ok(mut g) = PIN_BOXES.lock() {
+            *g = rects
+                .into_iter()
+                .map(|(r, l)| (RECT { left: r.left - left, top: r.top - top, right: r.right - left, bottom: r.bottom - top }, l))
+                .collect();
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                self.pins,
+                HWND_TOPMOST,
+                left,
+                top,
+                right - left,
+                bottom - top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(self.pins, None, true);
+        }
+        self.pins_visible = true;
+    }
+
+    pub fn hide_pins(&mut self) {
+        if self.pins_visible {
+            unsafe {
+                let _ = ShowWindow(self.pins, SW_HIDE);
+            }
+            self.pins_visible = false;
         }
     }
 

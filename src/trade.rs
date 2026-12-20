@@ -2,7 +2,7 @@
 //! O site bloqueia por até 30 min quem passa do limite, então aqui sempre sobra 1 de margem.
 
 use crate::gem::GemInfo;
-use crate::item::ItemInfo;
+use crate::item::{ItemInfo, Rarity};
 use crate::prices::PriceDb;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -287,6 +287,55 @@ pub fn build_query(item: &ItemInfo, top_n: usize, status: &str) -> Option<Value>
     }))
 }
 
+/// Base: para itens brancos, não identificados e mágicos/raros sem mods reconhecidos.
+/// Mesma base, mesma raridade (ou não-único), nível do item >= o dele, qualidade >= a dele,
+/// corrompido igual. Sem anúncios, afrouxa. O número diz o que entrou:
+/// 3 = base + ilvl + qualidade, 2 = base + ilvl (ou só qualidade), 1 = só a base.
+pub fn build_base_queries(item: &ItemInfo, status: &str) -> Vec<(usize, Value)> {
+    let rarity = match item.rarity {
+        Rarity::Normal => "normal",
+        Rarity::Magic if item.unidentified => "magic",
+        Rarity::Rare if item.unidentified => "rare",
+        _ => "nonunique",
+    };
+    let query = |ilvl: bool, quality: bool| {
+        let mut type_filters = json!({ "rarity": { "option": rarity } });
+        if quality && item.quality > 0 {
+            type_filters["quality"] = json!({ "min": item.quality });
+        }
+        let mut misc = json!({ "corrupted": { "option": if item.corrupted { "true" } else { "false" } } });
+        if item.unidentified {
+            misc["identified"] = json!({ "option": "false" });
+        }
+        if ilvl {
+            if let Some(l) = item.item_level {
+                misc["ilvl"] = json!({ "min": l });
+            }
+        }
+        json!({
+            "query": {
+                "status": { "option": status },
+                "type": item.base,
+                "filters": {
+                    "type_filters": { "filters": type_filters },
+                    "misc_filters": { "filters": misc }
+                }
+            },
+            "sort": { "price": "asc" }
+        })
+    };
+    let (lv, q) = (item.item_level.is_some(), item.quality > 0);
+    let mut out = Vec::new();
+    if lv && q {
+        out.push((3, query(true, true)));
+    }
+    if lv || q {
+        out.push((2, query(lv, !lv)));
+    }
+    out.push((1, query(false, false)));
+    out
+}
+
 /// Gema: mesmo nome, nível >= o dela, qualidade >= a dela, corrompida igual.
 /// Sem anúncios, afrouxa: primeiro tira a qualidade, depois o nível.
 /// O número diz o que entrou na busca: 3 = nível + qualidade, 2 = só nível, 1 = só o nome.
@@ -326,6 +375,44 @@ pub fn build_gem_queries(g: &GemInfo, status: &str) -> Vec<(usize, Value)> {
 
 #[cfg(test)]
 mod tests {
+    fn base_item(rarity: Rarity, unid: bool, ilvl: Option<u32>, quality: u32) -> ItemInfo {
+        ItemInfo {
+            base: "Silk Robe".into(),
+            rarity,
+            name: None,
+            mods: Vec::new(),
+            unidentified: unid,
+            corrupted: false,
+            item_level: ilvl,
+            quality,
+            dist: 0.0,
+        }
+    }
+
+    #[test]
+    fn base_queries_relax_step_by_step() {
+        let q = build_base_queries(&base_item(Rarity::Normal, false, Some(82), 20), "online");
+        assert_eq!(q.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [3, 2, 1]);
+        let f = &q[0].1["query"]["filters"];
+        assert_eq!(f["type_filters"]["filters"]["rarity"]["option"], "normal");
+        assert_eq!(f["type_filters"]["filters"]["quality"]["min"], 20);
+        assert_eq!(f["misc_filters"]["filters"]["ilvl"]["min"], 82);
+        // passo 2: ilvl sem qualidade; passo 1: só a base
+        assert!(q[1].1["query"]["filters"]["type_filters"]["filters"]["quality"].is_null());
+        assert_eq!(q[1].1["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 82);
+        assert!(q[2].1["query"]["filters"]["misc_filters"]["filters"]["ilvl"].is_null());
+        // raro não identificado: mesma raridade e "identified: false"
+        let q = build_base_queries(&base_item(Rarity::Rare, true, Some(79), 0), "online");
+        assert_eq!(q.len(), 2);
+        let f = &q[0].1["query"]["filters"];
+        assert_eq!(f["type_filters"]["filters"]["rarity"]["option"], "rare");
+        assert_eq!(f["misc_filters"]["filters"]["identified"]["option"], "false");
+        // mágico identificado sem mods reconhecidos: qualquer não-único
+        let q = build_base_queries(&base_item(Rarity::Magic, false, None, 0), "online");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].1["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "nonunique");
+    }
+
     use super::*;
 
     #[test]

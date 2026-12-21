@@ -281,7 +281,14 @@ fn choose(priced: Option<Found>, item: Option<ItemInfo>, gem: Option<GemInfo>) -
         // nome com preço no poe.ninja (único, gema bruta, suporte de linhagem...) ganha,
         // a não ser que outra leitura esteja bem mais perto do mouse
         let near = |d: Option<f32>| d.map_or(true, |d| p.dist <= d + 60.0);
-        if unique || (near(item_d) && near(gem_d)) {
+        // o poe.ninja dá o preço da base (ex.: "Breach Tablet"); mágico/raro com mods vai pelo trade
+        let base_only = item.as_ref().is_some_and(|i| {
+            matches!(i.rarity, Rarity::Magic | Rarity::Rare)
+                && !i.unidentified
+                && !i.trade_mods().is_empty()
+                && prices::normalize(&p.entry.name) == prices::normalize(&i.base)
+        });
+        if !base_only && (unique || (near(item_d) && near(gem_d))) {
             return Some(Detection::Priced(p));
         }
     }
@@ -776,8 +783,8 @@ fn wait_head(cfg: &Config, wait: Wait) -> Line {
 }
 
 /// Branco, não identificado ou sem mods reconhecidos: busca pela base em vez dos mods.
-fn uses_base_search(it: &ItemInfo, top_n: usize) -> bool {
-    it.rarity == Rarity::Normal || it.unidentified || it.top_mods(top_n).is_empty()
+fn uses_base_search(it: &ItemInfo) -> bool {
+    it.rarity == Rarity::Normal || it.unidentified || it.trade_mods().is_empty()
 }
 
 /// Único não identificado: quais únicos essa base pode ser, do mais caro ao mais barato.
@@ -819,8 +826,8 @@ fn item_lines(
     if it.rarity == Rarity::Unique {
         return unid_unique_lines(db, mode, it);
     }
-    let top = it.top_mods(cfg.trade_top_mods);
-    let base_search = uses_base_search(it, cfg.trade_top_mods);
+    let filters = trade::stat_filters(it, cfg.trade_margin);
+    let base_search = uses_base_search(it);
     let head = match trade {
         Some(t) => trade_head(db, mode, t),
         None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
@@ -833,6 +840,9 @@ fn item_lines(
     }
     if it.quality > 0 {
         info.push_str(&format!(" · {}%", it.quality));
+    }
+    if let Some(u) = it.uses {
+        info.push_str(&format!(" · {u} usos"));
     }
     if it.corrupted {
         info.push_str(" · corrompido");
@@ -851,8 +861,8 @@ fn item_lines(
                 _ if it.item_level.is_some() || it.quality > 0 => " · busca só pela base",
                 _ => " · busca pela base",
             });
-        } else if used > 0 && used < top.len() {
-            stats.push_str(&format!(" · busca com {used} de {} mods", top.len()));
+        } else if used > 0 {
+            stats.push_str(&format!(" · {}", trade::mod_search_label(used, filters.len())));
         }
         lines.push(Line::small(stats, GRAY));
     } else if base_search && !it.unidentified && it.rarity != Rarity::Normal {
@@ -861,13 +871,15 @@ fn item_lines(
     if base_search {
         return lines;
     }
-    for (i, m) in top.iter().enumerate() {
-        let approx = if m.approx { " ~" } else { "" };
-        let unused = used > 0 && i >= used && trade.is_some();
-        lines.push(Line::small(
-            format!("T{}/{}  {}{approx}{}", m.tier, m.ntiers, m.text, if unused { "  (fora da busca)" } else { "" }),
-            if unused { GRAY } else { tier_color(m.tier) },
-        ));
+    for f in &filters {
+        let num = |v: f64| if v.fract().abs() < 0.01 { format!("{v:.0}") } else { format!("{v:.1}") };
+        let min = match (f.min, f.max) {
+            (Some(v), _) => format!("   ≥ {}", num(v)),
+            // "reduced" buscado como "increased" negativo: mostra o valor positivo
+            (None, Some(v)) => format!("   ≥ {}", num(-v)),
+            (None, None) => String::new(),
+        };
+        lines.push(Line::small(format!("{}{min}", f.label), tier_color(f.tier)));
     }
     lines
 }
@@ -1500,10 +1512,10 @@ fn run(mut cfg: Config) {
                     }
                     let queries = if !cfg.trade_enabled || it.rarity == Rarity::Unique {
                         Vec::new()
-                    } else if uses_base_search(&it, cfg.trade_top_mods) {
+                    } else if uses_base_search(&it) {
                         trade::build_base_queries(&it, &cfg.trade_status)
                     } else {
-                        trade::build_queries(&it, cfg.trade_top_mods, &cfg.trade_status)
+                        trade::build_queries(&it, cfg.trade_margin, &cfg.trade_status)
                     };
                     // único não identificado: faixa de preço dos únicos dessa base (poe.ninja)
                     if it.rarity == Rarity::Unique {
@@ -1698,23 +1710,24 @@ fn print_analysis(cfg: &Config, db: &PriceDb, a: &Analysis, ms: u128) {
                     m.trade_id.as_deref().unwrap_or("-")
                 );
             }
-            let top = it.top_mods(cfg.trade_top_mods);
-            println!("   top {}: {}", top.len(), top.iter().map(|m| format!("T{} {}", m.tier, m.text)).collect::<Vec<_>>().join(" | "));
+            for f in trade::stat_filters(it, cfg.trade_margin) {
+                println!("   filtro {} >= {:?}  ({})", f.id, f.min, f.label);
+            }
             println!("   ilvl {:?} · qualidade {} · não identificado: {}", it.item_level, it.quality, it.unidentified);
             if it.rarity == Rarity::Unique {
                 let lines = item_lines(cfg, db, it, None, 0, Wait::Idle);
                 println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
             } else if cfg.trade_enabled {
-                let queries = if uses_base_search(it, cfg.trade_top_mods) {
+                let queries = if uses_base_search(it) {
                     trade::build_base_queries(it, &cfg.trade_status)
                 } else {
-                    trade::build_queries(it, cfg.trade_top_mods, &cfg.trade_status)
+                    trade::build_queries(it, cfg.trade_margin, &cfg.trade_status)
                 };
                 if !queries.is_empty() {
                     let mut t = trade::Trade::new(cfg.trade_cache_minutes);
                     let (out, used) = run_queries(&mut t, db, &queries);
                     if let TradeOut::Prices { url, total, .. } = &out {
-                        println!("   busca com {used} mods: {total} anúncios · {url}");
+                        println!("   busca {used}: {total} anúncios · {url}");
                     }
                     let lines = item_lines(cfg, db, it, Some(&out), used, Wait::Idle);
                     println!("   rótulo: {}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));

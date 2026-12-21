@@ -30,15 +30,19 @@ pub struct ModHit {
     pub ntiers: u32,
     pub prefix: bool,
     pub trade_id: Option<String>,
-    /// mínimo do tier (para o filtro do trade)
-    pub tier_min: Option<f64>,
     /// valor lido fora da faixa (ex.: dois mods somados na mesma linha)
     pub approx: bool,
+    /// valor rolado (média quando a linha tem dois números, como "Adds 10 to 20")
+    pub value: Option<f64>,
+    /// o trade só tem a versão oposta do mod ("reduced" lido, "increased" no trade): valor negativo
+    pub negate: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct ItemInfo {
     pub base: String,
+    /// classe da base nos dados do jogo ("Body Armour", "Ring"...)
+    pub class: String,
     pub rarity: Rarity,
     pub name: Option<String>,
     pub mods: Vec<ModHit>,
@@ -48,13 +52,15 @@ pub struct ItemInfo {
     pub item_level: Option<u32>,
     /// "Quality: +20%"
     pub quality: u32,
+    /// tablets: "10 uses remaining"
+    pub uses: Option<u32>,
     /// distância do cabeçalho ao mouse (para competir com o reconhecimento por nome)
     pub dist: f32,
 }
 
 impl ItemInfo {
-    /// Os `n` mods de melhor tier que podem virar filtro no trade.
-    pub fn top_mods(&self, n: usize) -> Vec<&ModHit> {
+    /// Todos os mods que podem virar filtro no trade, do melhor tier ao pior, sem repetir stat.
+    pub fn trade_mods(&self) -> Vec<&ModHit> {
         let mut v: Vec<&ModHit> = self.mods.iter().filter(|m| m.trade_id.is_some()).collect();
         v.sort_by(|a, b| {
             a.tier.cmp(&b.tier).then(
@@ -71,7 +77,6 @@ impl ItemInfo {
                 true
             }
         });
-        v.truncate(n);
         v
     }
 }
@@ -228,23 +233,22 @@ fn match_mod(md: &ModIndex, base_idx: usize, text: &str) -> Option<ModHit> {
         let m = &md.data.mods[mi];
         (m.lines.len() != 1, std::cmp::Reverse(m.level))
     });
-    let (mi, li) = hits[0];
+    let (mi, _) = hits[0];
     let m = &md.data.mods[mi];
     let (tier, ntiers) = md.tier(mi, base);
-    let ranges = &m.lines[li].ranges;
-    let tier_min = match ranges.len() {
-        0 => None,
-        1 => Some(ranges[0].0),
-        _ => Some(ranges.iter().map(|r| r.0).sum::<f64>() / ranges.len() as f64),
+    let (trade_id, negate) = match md.trade_lookup(&key, m.local) {
+        Some((id, neg)) => (Some(id), neg),
+        None => (None, false),
     };
     Some(ModHit {
         text: text.trim().to_string(),
         tier,
         ntiers,
         prefix: m.prefix,
-        trade_id: md.trade_id(&key, m.local),
-        tier_min,
+        trade_id,
         approx,
+        value: (!nums.is_empty()).then(|| nums.iter().sum::<f64>() / nums.len() as f64),
+        negate,
     })
 }
 
@@ -306,8 +310,13 @@ pub fn analyze(
     let mut corrupted = false;
     let mut item_level = None;
     let mut quality = 0;
+    let mut uses = None;
     for l in body {
         let n = normalize(&l.text);
+        if let Some(v) = uses_remaining(&n) {
+            uses = Some(v);
+            continue;
+        }
         if let Some(v) = property_number(&n, &["item level", "ltem level", "item levei"]) {
             item_level = Some(v).filter(|v| (1..=100).contains(v));
             continue;
@@ -336,6 +345,7 @@ pub fn analyze(
 
     Some(ItemInfo {
         base: base.name.clone(),
+        class: base.class.clone(),
         rarity,
         name: if rarity == Rarity::Rare { name_above.map(|l| l.text.clone()) } else { None },
         mods,
@@ -343,8 +353,24 @@ pub fn analyze(
         corrupted,
         item_level,
         quality,
+        uses,
         dist,
     })
+}
+
+/// "10 uses remaining" / "1 use remaining" (texto normalizado)
+fn uses_remaining(norm: &str) -> Option<u32> {
+    let rest = norm.strip_suffix("uses remaining").or_else(|| norm.strip_suffix("use remaining"))?;
+    let digits: String = rest
+        .trim()
+        .chars()
+        .map(|c| match c {
+            'o' => '0',
+            'l' | 'i' => '1',
+            c => c,
+        })
+        .collect();
+    digits.parse().ok().filter(|v| (1..=100).contains(v))
 }
 
 /// "item level 82" -> 82 (texto já normalizado; o OCR troca o por 0 e l/i por 1 nos números)

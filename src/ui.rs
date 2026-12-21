@@ -553,12 +553,7 @@ fn rows(leagues: &[String]) -> Vec<Row> {
             "Atalho da busca no trade",
             pick(&[("Alt+F", "Alt+F"), ("Alt+D", "Alt+D"), ("Ctrl+F", "Ctrl+F"), ("Ctrl+D", "Ctrl+D"), ("F5", "F5")]),
         ),
-        r(
-            1,
-            "trade_top_mods",
-            "Mods de melhor tier na busca",
-            Kind::Pick((1..=6).map(|i| (Value::from(i), i.to_string())).collect()),
-        ),
+        r(1, "trade_margin", "Margem nos mods (%)", Kind::Num(0, 50)),
         r(
             1,
             "trade_status",
@@ -1685,11 +1680,11 @@ mod tests {
         let mut c = Config::default();
         c.league = "Standard \"x\"".into();
         c.ocr_scale = 1.5;
-        c.trade_top_mods = 4;
+        c.trade_margin = 15;
         let back: Config = toml::from_str(&config::render(&c)).unwrap();
         assert_eq!(back.league, c.league);
         assert_eq!(back.ocr_scale, 1.5);
-        assert_eq!(back.trade_top_mods, 4);
+        assert_eq!(back.trade_margin, 15);
         let d: Config = toml::from_str(&config::render(&Config::default())).unwrap();
         assert_eq!(d.dwell_ms, Config::default().dwell_ms);
     }

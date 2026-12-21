@@ -57,7 +57,13 @@ pub struct ModData {
     /// nomes de gemas de habilidade/suporte do trade (sem as "Uncut", que têm preço no poe.ninja)
     #[serde(default)]
     pub gems: Vec<String>,
+    /// versão do formato: cache de outra versão é baixado de novo
+    #[serde(default)]
+    pub schema: u32,
 }
+
+/// 2: tablets (bases e mods) e textos do trade sem a nota final "(Gold Piles)"
+const SCHEMA: u32 = 2;
 
 /// ModData + índices de busca.
 pub struct ModIndex {
@@ -97,6 +103,22 @@ impl ModIndex {
             .find(|&&i| self.data.trade[i].local == local)
             .or_else(|| ids.first())?;
         Some(self.data.trade[*pick].id.clone())
+    }
+
+    /// Id do trade para a linha. Se o trade só tem a versão "increased" de um mod "reduced"
+    /// (ou o contrário), usa ela com o valor negativo: devolve (id, negado).
+    pub fn trade_lookup(&self, key: &str, local: bool) -> Option<(String, bool)> {
+        if let Some(id) = self.trade_id(key, local) {
+            return Some((id, false));
+        }
+        for (a, b) in [("reduced", "increased"), ("increased", "reduced")] {
+            if key.contains(a) {
+                if let Some(id) = self.trade_id(&key.replacen(a, b, 1), local) {
+                    return Some((id, true));
+                }
+            }
+        }
+        None
     }
 
     /// O mod pode aparecer nessa base? (primeira tag da lista de spawn que a base tem decide)
@@ -164,6 +186,20 @@ fn re_value() -> &'static Regex {
 pub fn strip_markup(s: &str) -> String {
     let s = re_markup2().replace_all(s, "$1");
     re_markup1().replace_all(&s, "$1").into_owned()
+}
+
+/// Texto de um stat do trade como aparece no jogo: sem "(Local)" nem nota final como "(Gold Piles)".
+fn trade_text(s: &str) -> String {
+    let s = s.replace("(Local)", "");
+    let t = s.trim_end();
+    if t.ends_with(')') {
+        if let Some(i) = t.rfind(" (") {
+            if !t[i..].contains('#') {
+                return t[..i].to_string();
+            }
+        }
+    }
+    s
 }
 
 /// "+(10-19) to [Life|maximum Life]" e "+85 to maximum Life" -> "# to maximum life"
@@ -316,15 +352,15 @@ fn get<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
     serde_json::from_reader(resp.into_reader()).map_err(|e| format!("{url}: json: {e}"))
 }
 
-const MOD_DOMAINS: &[&str] = &["item", "misc", "flask", "desecrated"];
-const BASE_DOMAINS: &[&str] = &["item", "misc", "flask"];
+const MOD_DOMAINS: &[&str] = &["item", "misc", "flask", "desecrated", "tablet"];
+const BASE_DOMAINS: &[&str] = &["item", "misc", "flask", "tablet"];
 
 pub fn download() -> Result<ModData, String> {
     let mods: HashMap<String, RMod> = get(&format!("{REPOE}/mods.min.json"))?;
     let bases: HashMap<String, RBase> = get(&format!("{REPOE}/base_items.min.json"))?;
     let stats: TStats = get(TRADE_STATS)?;
 
-    let mut out = ModData { fetched_at: crate::prices::now_secs(), ..Default::default() };
+    let mut out = ModData { fetched_at: crate::prices::now_secs(), schema: SCHEMA, ..Default::default() };
 
     for b in bases.values() {
         if b.release_state != "released"
@@ -384,7 +420,7 @@ pub fn download() -> Result<ModData, String> {
                 continue;
             }
             let local = e.text.contains("(Local)");
-            let text = e.text.replace("(Local)", "");
+            let text = trade_text(&e.text);
             out.trade.push(TradeStat { key: line_key(&text), id: e.id.clone(), local });
         }
     }
@@ -410,7 +446,7 @@ pub fn load_or_download() -> Result<ModData, String> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
     if let Some(mut c) = cached.clone() {
-        if crate::prices::now_secs().saturating_sub(c.fetched_at) < MAX_AGE_SECS {
+        if c.schema == SCHEMA && crate::prices::now_secs().saturating_sub(c.fetched_at) < MAX_AGE_SECS {
             // cache antigo, de antes das gemas: completa só a lista de gemas
             if c.gems.is_empty() {
                 match download_gems() {
@@ -449,6 +485,13 @@ pub fn load_or_download() -> Result<ModData, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trade_notes_are_dropped() {
+        assert_eq!(trade_text("#% increased Gold found in Map (Gold Piles)"), "#% increased Gold found in Map");
+        assert_eq!(trade_text("+# to Armour (Local)").trim(), "+# to Armour");
+        assert_eq!(trade_text("Adds # to # Fire Damage"), "Adds # to # Fire Damage");
+    }
 
     #[test]
     fn keys_match_between_sources() {

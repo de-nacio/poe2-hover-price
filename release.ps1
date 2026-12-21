@@ -31,6 +31,9 @@ git push -q -f origin $tag
 
 if (-not $Notes) { $Notes = "Versão $version" }
 $body = "$Notes`n`nInstalação: baixe **poe2-hover-price-setup-$version.exe** e abra. Quem já tem o programa recebe esta versão sozinho.`n`nSHA-256: ``$hash``"
-gh release create $tag $setup $shaFile --title "poe2-hover-price $version" --notes $body
+# notas por arquivo: aspas no texto quebram o argumento no PowerShell 5.1
+$notesFile = Join-Path $env:TEMP "poe2-release-notes.md"
+[IO.File]::WriteAllText($notesFile, $body)
+gh release create $tag $setup $shaFile --title "poe2-hover-price $version" --notes-file $notesFile
 if ($LASTEXITCODE -ne 0) { throw "falhou criar a release" }
 Write-Host "Publicado: $tag"

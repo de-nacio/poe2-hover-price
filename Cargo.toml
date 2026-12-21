@@ -1,6 +1,6 @@
 [package]
 name = "poe2-hover-price"
-version = "1.1.7"
+version = "1.1.9"
 edition = "2021"
 description = "Overlay leve para PoE2: mostra o preço do item ao passar o mouse (OCR do tooltip + poe.ninja)"
 

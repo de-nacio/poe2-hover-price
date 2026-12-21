@@ -3,6 +3,7 @@
 
 use crate::gem::GemInfo;
 use crate::item::{ItemInfo, Rarity};
+use crate::moddata::line_key;
 use crate::prices::PriceDb;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -253,38 +254,187 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
-/// Buscas em ordem: com os N melhores mods e, se não houver anúncios, com N-1.
-pub fn build_queries(item: &ItemInfo, top_n: usize, status: &str) -> Vec<(usize, Value)> {
-    let n = item.top_mods(top_n).len();
-    (1..=n).rev().take(2).filter_map(|k| build_query(item, k, status).map(|q| (k, q))).collect()
+/// Um filtro de stat da busca por mods: um mod do item ou um total (pseudo) de vários.
+#[derive(Clone, Debug)]
+pub struct StatFilter {
+    pub id: String,
+    /// valor do item menos a margem (None = só exige o mod)
+    pub min: Option<f64>,
+    /// mod lido como "reduced" e buscado como "increased" negativo: valor máximo
+    pub max: Option<f64>,
+    /// texto para o rótulo
+    pub label: String,
+    /// melhor tier entre os mods que entraram (para a cor)
+    pub tier: u32,
 }
 
-/// Query: mesma base, não-único, e os mods escolhidos com valor >= mínimo do tier.
-pub fn build_query(item: &ItemInfo, top_n: usize, status: &str) -> Option<Value> {
-    let top = item.top_mods(top_n);
-    if top.is_empty() {
+/// Mods que viram um total no trade: resistências somam (fogo = frio para o preço), vida e mana.
+/// (texto do mod, id pseudo, multiplicador, rótulo)
+const PSEUDO: &[(&str, &str, f64, &str)] = &[
+    ("+#% to Fire Resistance", "pseudo.pseudo_total_elemental_resistance", 1.0, "resistência elemental total"),
+    ("+#% to Cold Resistance", "pseudo.pseudo_total_elemental_resistance", 1.0, "resistência elemental total"),
+    ("+#% to Lightning Resistance", "pseudo.pseudo_total_elemental_resistance", 1.0, "resistência elemental total"),
+    ("+#% to all Elemental Resistances", "pseudo.pseudo_total_elemental_resistance", 3.0, "resistência elemental total"),
+    ("+#% to Chaos Resistance", "pseudo.pseudo_total_chaos_resistance", 1.0, "resistência ao caos total"),
+    ("+# to maximum Life", "pseudo.pseudo_total_life", 1.0, "vida máxima total"),
+    ("+# to maximum Mana", "pseudo.pseudo_total_mana", 1.0, "mana máxima total"),
+];
+
+/// Valor mínimo da busca: o do item menos `margin` %. Valores negativos ou zero: só exige o mod.
+pub fn margin_min(value: f64, margin: u32) -> Option<f64> {
+    if value <= 0.0 {
         return None;
     }
-    let filters: Vec<Value> = top
-        .iter()
-        .map(|m| {
-            let mut f = json!({ "id": m.trade_id.as_ref().unwrap() });
-            if let Some(min) = m.tier_min {
-                let min = if min.abs() >= 3.0 { min.floor() } else { (min * 10.0).floor() / 10.0 };
-                f["value"] = json!({ "min": min });
+    let m = value * (1.0 - margin.min(90) as f64 / 100.0);
+    Some(if value >= 3.0 { m.floor() } else { (m * 10.0).floor() / 10.0 })
+}
+
+/// Filtros do item completo: todos os mods reconhecidos, com os totais (pseudo) no lugar das partes.
+pub fn stat_filters(item: &ItemInfo, margin: u32) -> Vec<StatFilter> {
+    let mut out: Vec<StatFilter> = Vec::new();
+    // (id pseudo, rótulo, soma, melhor tier)
+    let mut pseudo: Vec<(&str, &str, f64, u32)> = Vec::new();
+    for m in item.trade_mods() {
+        let key = line_key(&m.text);
+        if let (Some(&(_, id, mult, label)), Some(v)) = (PSEUDO.iter().find(|p| line_key(p.0) == key), m.value) {
+            match pseudo.iter_mut().find(|p| p.0 == id) {
+                Some(p) => {
+                    p.2 += v * mult;
+                    p.3 = p.3.min(m.tier);
+                }
+                None => pseudo.push((id, label, v * mult, m.tier)),
             }
-            f
+            continue;
+        }
+        let lim = m.value.and_then(|v| margin_min(v, margin));
+        let (min, max) = if m.negate { (None, lim.map(|v| -v)) } else { (lim, None) };
+        out.push(StatFilter {
+            id: m.trade_id.clone().unwrap_or_default(),
+            min,
+            max,
+            label: format!("{}{}{}", if m.ntiers > 1 { format!("T{}/{}  ", m.tier, m.ntiers) } else { String::new() }, m.text, if m.approx { " ~" } else { "" }),
+            tier: m.tier,
+        });
+    }
+    for (id, label, sum, tier) in pseudo {
+        let shown = if sum.fract().abs() < 0.01 { format!("{sum:.0}") } else { format!("{sum:.1}") };
+        let pct = if id.contains("resistance") { "%" } else { "" };
+        out.push(StatFilter { id: id.to_string(), min: margin_min(sum, margin), max: None, label: format!("+{shown}{pct} {label}"), tier });
+    }
+    out
+}
+
+/// Categoria do trade para a classe da base.
+pub fn category(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "Body Armour" => "armour.chest",
+        "Helmet" => "armour.helmet",
+        "Gloves" => "armour.gloves",
+        "Boots" => "armour.boots",
+        "Quiver" => "armour.quiver",
+        "TowerShield" => "armour.towershield",
+        "Targe" => "armour.targe",
+        "CrestShield" => "armour.crestshield",
+        "Buckler" => "armour.buckler",
+        "Focus" => "armour.focus",
+        "Ring" => "accessory.ring",
+        "Amulet" => "accessory.amulet",
+        "Belt" => "accessory.belt",
+        "Claw" => "weapon.claw",
+        "Dagger" => "weapon.dagger",
+        "One Hand Sword" => "weapon.onesword",
+        "One Hand Axe" => "weapon.oneaxe",
+        "One Hand Mace" => "weapon.onemace",
+        "Spear" => "weapon.spear",
+        "Flail" => "weapon.flail",
+        "Two Hand Sword" => "weapon.twosword",
+        "Two Hand Axe" => "weapon.twoaxe",
+        "Two Hand Mace" => "weapon.twomace",
+        "Warstaff" => "weapon.warstaff",
+        "Talisman" => "weapon.talisman",
+        "Bow" => "weapon.bow",
+        "Crossbow" => "weapon.crossbow",
+        "Wand" => "weapon.wand",
+        "Sceptre" => "weapon.sceptre",
+        "Staff" => "weapon.staff",
+        "TrapTool" => "weapon.trap",
+        "LifeFlask" => "flask.life",
+        "ManaFlask" => "flask.mana",
+        "UtilityFlask" => "flask.charm",
+        "Jewel" => "jewel",
+        "TowerAugmentation" => "map.tablet",
+        _ => return None,
+    })
+}
+
+/// Onde a busca por mods procurou (último dígito de `used`).
+pub const SCOPE_BASE: usize = 1;
+pub const SCOPE_CATEGORY: usize = 2;
+
+/// Buscas em ordem, parando na primeira com anúncios (estilo dos overlays de trade):
+/// 1. o item completo: todos os mods (valor − margem) na mesma base;
+/// 2. todos os mods em qualquer base da mesma categoria;
+/// 3. N−1 dos mods (quaisquer) na categoria; 4. N−2.
+/// O número de cada busca é `mods exigidos * 10 + onde` (SCOPE_BASE / SCOPE_CATEGORY).
+pub fn build_queries(item: &ItemInfo, margin: u32, status: &str) -> Vec<(usize, Value)> {
+    let filters = stat_filters(item, margin);
+    let n = filters.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let json_filters: Vec<Value> = filters
+        .iter()
+        .map(|f| match (f.min, f.max) {
+            (Some(min), _) => json!({ "id": f.id, "value": { "min": min } }),
+            (None, Some(max)) => json!({ "id": f.id, "value": { "max": max } }),
+            (None, None) => json!({ "id": f.id }),
         })
         .collect();
-    Some(json!({
-        "query": {
-            "status": { "option": status },
-            "type": item.base,
-            "stats": [{ "type": "and", "filters": filters }],
-            "filters": { "type_filters": { "filters": { "rarity": { "option": "nonunique" } } } }
-        },
-        "sort": { "price": "asc" }
-    }))
+    let query = |need: usize, category: Option<&str>| {
+        let mut stats = if need >= n {
+            json!([{ "type": "and", "filters": json_filters }])
+        } else {
+            json!([{ "type": "count", "value": { "min": need }, "filters": json_filters }])
+        };
+        // tablet: pelo menos os mesmos usos restantes, sempre
+        if let (Some(u), Some(arr)) = (item.uses, stats.as_array_mut()) {
+            arr.push(json!({ "type": "and", "filters": [{ "id": "pseudo.pseudo_number_of_uses_remaining", "value": { "min": u } }] }));
+        }
+        let mut type_filters = json!({ "rarity": { "option": "nonunique" } });
+        if let Some(c) = category {
+            type_filters["category"] = json!({ "option": c });
+        }
+        let mut q = json!({
+            "query": {
+                "status": { "option": status },
+                "stats": stats,
+                "filters": { "type_filters": { "filters": type_filters } }
+            },
+            "sort": { "price": "asc" }
+        });
+        if category.is_none() {
+            q["query"]["type"] = json!(item.base);
+        }
+        q
+    };
+    let mut out = vec![(n * 10 + SCOPE_BASE, query(n, None))];
+    if let Some(c) = category(&item.class) {
+        out.push((n * 10 + SCOPE_CATEGORY, query(n, Some(c))));
+        for need in [n.saturating_sub(1), n.saturating_sub(2)] {
+            if need >= 2 && need < n {
+                out.push((need * 10 + SCOPE_CATEGORY, query(need, Some(c))));
+            }
+        }
+    }
+    out
+}
+
+/// "busca: todos os 5 mods, mesma base" / "busca: 4 de 5 mods, qualquer base"
+pub fn mod_search_label(used: usize, n: usize) -> String {
+    let (need, scope) = (used / 10, used % 10);
+    let what = if need >= n { format!("todos os {n} mods") } else { format!("{need} de {n} mods") };
+    let place = if scope == SCOPE_BASE { "mesma base" } else { "qualquer base" };
+    format!("busca: {what}, {place}")
 }
 
 /// Base: para itens brancos, não identificados e mágicos/raros sem mods reconhecidos.
@@ -378,6 +528,7 @@ mod tests {
     fn base_item(rarity: Rarity, unid: bool, ilvl: Option<u32>, quality: u32) -> ItemInfo {
         ItemInfo {
             base: "Silk Robe".into(),
+            class: "Body Armour".into(),
             rarity,
             name: None,
             mods: Vec::new(),
@@ -385,8 +536,78 @@ mod tests {
             corrupted: false,
             item_level: ilvl,
             quality,
+            uses: None,
             dist: 0.0,
         }
+    }
+
+    fn hit(text: &str, id: &str, tier: u32, value: f64) -> crate::item::ModHit {
+        crate::item::ModHit {
+            text: text.into(),
+            tier,
+            ntiers: 8,
+            prefix: false,
+            trade_id: Some(id.into()),
+            approx: false,
+            value: Some(value),
+            negate: false,
+        }
+    }
+
+    #[test]
+    fn full_item_search_with_margin_and_pseudo() {
+        let mut it = base_item(Rarity::Rare, false, Some(80), 0);
+        it.mods = vec![
+            hit("+30% to Fire Resistance", "explicit.fire", 3, 30.0),
+            hit("+20% to Cold Resistance", "explicit.cold", 5, 20.0),
+            hit("+10% to all Elemental Resistances", "explicit.allres", 2, 10.0),
+            hit("+85 to maximum Life", "explicit.life", 1, 85.0),
+            hit("+124 to maximum Energy Shield", "explicit.es", 2, 124.0),
+            hit("12% increased Cast Speed", "explicit.cast", 4, 12.0),
+        ];
+        let f = stat_filters(&it, 10);
+        let get = |id: &str| f.iter().find(|x| x.id == id).unwrap_or_else(|| panic!("falta {id}"));
+        // 30 + 20 + 3*10 = 80 de resistência elemental, 10% de margem = 72
+        assert_eq!(get("pseudo.pseudo_total_elemental_resistance").min, Some(72.0));
+        assert_eq!(get("pseudo.pseudo_total_life").min, Some(76.0));
+        assert_eq!(get("explicit.es").min, Some(111.0));
+        assert_eq!(get("explicit.cast").min, Some(10.0));
+        assert!(f.iter().all(|x| !x.id.contains("fire") && !x.id.contains("cold")));
+        assert_eq!(f.len(), 4);
+
+        let q = build_queries(&it, 10, "online");
+        let used: Vec<usize> = q.iter().map(|(u, _)| *u).collect();
+        assert_eq!(used, vec![41, 42, 32, 22]);
+        assert_eq!(q[0].1["query"]["type"], "Silk Robe");
+        assert_eq!(q[0].1["query"]["stats"][0]["type"], "and");
+        assert!(q[1].1["query"].get("type").is_none());
+        assert_eq!(q[1].1["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "armour.chest");
+        assert_eq!(q[2].1["query"]["stats"][0]["type"], "count");
+        assert_eq!(q[2].1["query"]["stats"][0]["value"]["min"], 3);
+        assert_eq!(mod_search_label(32, 4), "busca: 3 de 4 mods, qualquer base");
+        assert_eq!(margin_min(1.6, 10), Some(1.4));
+        assert_eq!(margin_min(-5.0, 10), None);
+    }
+
+    #[test]
+    fn tablet_search_keeps_uses_and_negated_mods() {
+        let mut it = base_item(Rarity::Rare, false, None, 0);
+        it.base = "Ritual Tablet".into();
+        it.class = "TowerAugmentation".into();
+        it.uses = Some(10);
+        let mut reroll = hit("Rerolling Favours at Ritual Altars in Map costs 20% reduced Tribute", "explicit.reroll", 1, 20.0);
+        reroll.negate = true;
+        it.mods = vec![reroll, hit("12% increased Quantity of Items found in Map", "explicit.iiq", 2, 12.0)];
+        let f = stat_filters(&it, 10);
+        let r = f.iter().find(|x| x.id == "explicit.reroll").unwrap();
+        assert_eq!((r.min, r.max), (None, Some(-18.0)));
+        let q = build_queries(&it, 10, "online");
+        assert_eq!(q[1].1["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "map.tablet");
+        let stats = q[0].1["query"]["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[1]["filters"][0]["id"], "pseudo.pseudo_number_of_uses_remaining");
+        assert_eq!(stats[1]["filters"][0]["value"]["min"], 10);
+        assert_eq!(stats[0]["filters"][0]["value"]["max"], -18.0);
     }
 
     #[test]

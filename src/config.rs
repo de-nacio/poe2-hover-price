@@ -49,7 +49,8 @@ pub struct Config {
     /// atualizações: "ask" (avisa), "auto" (instala sozinho fora do jogo) ou "off"
     pub update_mode: String,
     pub trade_enabled: bool,
-    pub trade_top_mods: usize,
+    /// busca de mágicos/raros: cada mod com valor >= o do item menos esta % (0 = exato)
+    pub trade_margin: u32,
     pub trade_status: String,
     pub trade_dwell_ms: u64,
     pub trade_cache_minutes: u64,
@@ -91,7 +92,7 @@ impl Default for Config {
             hotkey_trade: "Alt+F".into(),
             update_mode: "ask".into(),
             trade_enabled: true,
-            trade_top_mods: 3,
+            trade_margin: 10,
             trade_status: "online".into(),
             trade_dwell_ms: 400,
             trade_cache_minutes: 15,
@@ -177,11 +178,12 @@ open_launcher = {open_launcher}
 # (só com o jogo fora de foco), "off" = não procura
 update_mode = {update_mode}
 
-# Itens mágicos e raros: lê os mods, calcula o tier de cada um e busca no trade
-# oficial itens da mesma base com os N mods de melhor tier (valor >= mínimo do tier).
+# Itens mágicos e raros: lê os mods e busca no trade o item completo: todos os mods,
+# cada um com valor >= o do item menos trade_margin % (resistências, vida e mana viram
+# totais). Sem anúncios, tenta qualquer base da categoria e depois N-1 e N-2 mods.
 # O trade permite ~30 buscas a cada 5 min; buscas repetidas usam cache.
 trade_enabled = {trade_enabled}
-trade_top_mods = {trade_top_mods}
+trade_margin = {trade_margin}          # % abaixo do valor de cada mod
 trade_status = {trade_status}     # online | securable (só compra instantânea) | any
 trade_dwell_ms = {trade_dwell_ms}        # tempo extra parado no item antes de buscar no trade
 trade_cache_minutes = {trade_cache_minutes}
@@ -221,7 +223,7 @@ debug = {debug}
         hotkey_trade = q(&c.hotkey_trade),
         update_mode = q(&c.update_mode),
         trade_enabled = c.trade_enabled,
-        trade_top_mods = c.trade_top_mods,
+        trade_margin = c.trade_margin,
         trade_status = q(&c.trade_status),
         trade_dwell_ms = c.trade_dwell_ms,
         trade_cache_minutes = c.trade_cache_minutes,

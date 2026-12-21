@@ -437,6 +437,8 @@ struct Row {
     key: &'static str,
     label: &'static str,
     kind: Kind,
+    /// só aparece em "Mais opções"
+    adv: bool,
 }
 
 struct Field {
@@ -445,6 +447,19 @@ struct Field {
     kind: Kind,
     hwnd: HWND,
     checked: Cell<bool>,
+    adv: bool,
+}
+
+/// "Mais opções" aberto (lembra enquanto o programa roda)
+static ADVANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Para o teste do launcher: abre já com "Mais opções".
+pub fn set_advanced(on: bool) {
+    ADVANCED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn advanced() -> bool {
+    ADVANCED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 enum Paint {
@@ -504,33 +519,31 @@ fn rows(leagues: &[String]) -> Vec<Row> {
         }
     }
     let fkeys: Vec<(Value, String)> = (1..=12).map(|i| (Value::from(format!("F{i}")), format!("F{i}"))).collect();
-    let r = |col, key, label, kind| Row { col, key, label, kind };
+    // r = sempre à vista; a = só em "Mais opções"
+    let r = |col, key, label, kind| Row { col, key, label, kind, adv: false };
+    let a = |col, key, label, kind| Row { col, key, label, kind, adv: true };
     vec![
         r(0, "", "Geral", Kind::Header),
-        r(0, "league", "Liga (auto = atual)", Kind::Text(lg)),
+        r(0, "league", "Liga", Kind::Text(lg)),
         r(
             0,
             "display_currency",
             "Moeda dos preços",
             pick(&[("auto", "automática"), ("divine", "Divine"), ("exalted", "Exalted"), ("chaos", "Chaos")]),
         ),
-        r(0, "dwell_ms", "Mouse parado antes de ler (ms)", Kind::Num(0, 3000)),
-        r(0, "refresh_minutes", "Atualizar preços a cada (min)", Kind::Num(5, 1440)),
-        r(0, "require_game_focus", "Só ler com o jogo em foco", Kind::Check),
-        r(0, "open_launcher", "Abrir esta janela ao iniciar", Kind::Check),
         r(
             0,
             "update_mode",
             "Atualizações",
             pick(&[("ask", "avisar"), ("auto", "instalar sozinho"), ("off", "desligado")]),
         ),
-        r(0, "", "Expedição e ritual", Kind::Header),
-        r(0, "runeshape_auto", "Preço ao lado dos runeshapes", Kind::Check),
-        r(0, "runeshape_max_items", "Itens na lista de runeshapes", Kind::Num(5, 80)),
-        r(0, "ritual_pins", "Preço preso nos favores do ritual", Kind::Check),
-        r(1, "", "Leitura da tela (OCR)", Kind::Header),
-        r(
-            1,
+        r(0, "open_launcher", "Abrir esta janela ao iniciar", Kind::Check),
+        a(0, "dwell_ms", "Mouse parado antes de ler (ms)", Kind::Num(0, 3000)),
+        a(0, "refresh_minutes", "Atualizar preços a cada (min)", Kind::Num(5, 1440)),
+        a(0, "require_game_focus", "Só ler com o jogo em foco", Kind::Check),
+        a(0, "", "Leitura da tela (OCR)", Kind::Header),
+        a(
+            0,
             "ocr_scale",
             "Ampliação da imagem",
             Kind::Pick(vec![
@@ -540,44 +553,53 @@ fn rows(leagues: &[String]) -> Vec<Row> {
                 (Value::from(2.0), "2x (1080p)".into()),
             ]),
         ),
-        r(1, "capture_width", "Largura da área lida (px)", Kind::Num(300, 8000)),
-        r(1, "max_match_distance", "Distância nome ↔ mouse (px)", Kind::Num(100, 8000)),
-        r(1, "ocr_preprocess", "Tratar a imagem antes do OCR", Kind::Check),
-        r(1, "debug", "Log detalhado (debug)", Kind::Check),
-        r(1, "", "Itens mágicos, raros e gemas", Kind::Header),
+        a(0, "capture_width", "Largura da área lida (px)", Kind::Num(300, 8000)),
+        a(0, "max_match_distance", "Distância nome ↔ mouse (px)", Kind::Num(100, 8000)),
+        a(0, "ocr_preprocess", "Tratar a imagem antes do OCR", Kind::Check),
+        a(0, "debug", "Log detalhado (debug)", Kind::Check),
+        r(1, "", "Preços automáticos", Kind::Header),
+        r(1, "runeshape_auto", "Runeshapes da expedição", Kind::Check),
+        r(1, "ritual_pins", "Favores do ritual", Kind::Check),
+        r(1, "essence_prices", "Essências nos monstros presos", Kind::Check),
+        r(1, "stash_essences", "Essências no stash (cores)", Kind::Check),
+        a(1, "runeshape_max_items", "Itens na lista de runeshapes", Kind::Num(5, 80)),
+        r(1, "", "Trade (mágicos, raros e gemas)", Kind::Header),
         r(1, "trade_enabled", "Buscar preço no trade oficial", Kind::Check),
         r(1, "trade_on_hotkey", "Só buscar ao apertar o atalho", Kind::Check),
-        r(
-            1,
-            "hotkey_trade",
-            "Atalho da busca no trade",
-            pick(&[("Alt+F", "Alt+F"), ("Alt+D", "Alt+D"), ("Ctrl+F", "Ctrl+F"), ("Ctrl+D", "Ctrl+D"), ("F5", "F5")]),
-        ),
-        r(1, "trade_margin", "Margem nos mods (%)", Kind::Num(0, 50)),
-        r(
+        r(1, "hud_details", "Mostrar detalhes da busca", Kind::Check),
+        a(1, "trade_margin", "Margem nos mods (%)", Kind::Num(0, 50)),
+        a(
             1,
             "trade_status",
             "Vendedores",
             pick(&[("online", "online"), ("securable", "compra instantânea"), ("any", "qualquer um")]),
         ),
-        r(1, "trade_dwell_ms", "Espera antes do trade (ms)", Kind::Num(0, 10000)),
-        r(1, "trade_cache_minutes", "Guardar resultado (min)", Kind::Num(1, 240)),
+        a(1, "trade_dwell_ms", "Espera antes do trade (ms)", Kind::Num(0, 10000)),
+        a(1, "trade_cache_minutes", "Guardar resultado (min)", Kind::Num(1, 240)),
         r(2, "", "Atalhos", Kind::Header),
-        r(2, "hotkey_toggle", "Liga/desliga o overlay", Kind::Pick(fkeys.clone())),
-        r(2, "hotkey_panel", "Painel de histórico", Kind::Pick(fkeys.clone())),
-        r(2, "hotkey_clear", "Limpa o histórico", Kind::Pick(fkeys.clone())),
-        r(2, "hotkey_runeshape", "Lista de runeshapes", Kind::Pick(fkeys)),
-        r(2, "", "Painel de histórico", Kind::Header),
-        r(2, "panel_x", "Posição X (px)", Kind::Num(-20000, 20000)),
-        r(2, "panel_y", "Posição Y (px)", Kind::Num(-20000, 20000)),
-        r(2, "panel_max_items", "Itens no painel", Kind::Num(1, 60)),
-        r(2, "panel_start_visible", "Mostrar ao iniciar", Kind::Check),
+        r(
+            2,
+            "hotkey_trade",
+            "Buscar preço (trade)",
+            Kind::Text(["Alt+F", "Ctrl+D", "Alt+D", "Ctrl+F", "Alt+Q", "Alt+W", "F4", "F5"].map(String::from).to_vec()),
+        ),
+        r(2, "hotkey_toggle", "Pausar o overlay", Kind::Pick(fkeys.clone())),
+        r(2, "hotkey_panel", "Histórico", Kind::Pick(fkeys.clone())),
+        r(2, "hotkey_runeshape", "Lista de runeshapes", Kind::Pick(fkeys.clone())),
+        a(2, "hotkey_clear", "Limpar o histórico", Kind::Pick(fkeys)),
+        a(2, "", "Painel de histórico", Kind::Header),
+        a(2, "panel_x", "Posição X (px)", Kind::Num(-20000, 20000)),
+        a(2, "panel_y", "Posição Y (px)", Kind::Num(-20000, 20000)),
+        a(2, "panel_max_items", "Itens no painel", Kind::Num(1, 60)),
+        a(2, "panel_start_visible", "Mostrar ao iniciar", Kind::Check),
     ]
 }
 
 const ID_SAVE: usize = 1; // IDOK: Enter
 const ID_CANCEL: usize = 2; // IDCANCEL: Esc
 const ID_DEFAULTS: usize = 3;
+/// abre/fecha "Mais opções"
+const ID_ADV: usize = 4;
 const A_PAUSE: usize = 10;
 const A_PANEL: usize = 11;
 const A_RUNES: usize = 12;
@@ -675,7 +697,7 @@ const WIDE_W: i32 = 2 * MARGIN + 3 * 366 + 2 * COL_GAP;
 /// menor área interna permitida ao redimensionar
 const MIN_W: i32 = 470;
 const MIN_H: i32 = 320;
-const ACTIONS: [(usize, i32); 5] = [(A_PAUSE, 132), (A_PANEL, 140), (A_RUNES, 150), (A_REFRESH, 140), (A_CHECK, 196)];
+const ACTIONS: [(usize, i32); 4] = [(A_PAUSE, 132), (A_PANEL, 140), (A_RUNES, 150), (A_CHECK, 196)];
 
 /// Onde fica cada coisa para uma área interna de `width` px (96 dpi). Tudo em px reais, sem rolagem.
 struct Plan {
@@ -742,10 +764,17 @@ unsafe fn plan(st: &Settings, width: i32) -> Plan {
     let ncols = columns_for(width);
     let col_w = (width - 2 * MARGIN - (ncols as i32 - 1) * COL_GAP) / ncols as i32;
     let ctrl_w = ((col_w - 2 * PAD) * 2 / 5).clamp(150, 210);
-    let heights: Vec<(i32, i32)> = st.groups.iter().map(|(c, _, f)| (*c, 46 + f.len() as i32 * ROW_H + 8 + 14)).collect();
+    let adv = advanced();
+    let groups: Vec<(i32, &str, Vec<usize>)> = st
+        .groups
+        .iter()
+        .map(|(c, t, f)| (*c, *t, f.iter().copied().filter(|&i| adv || !st.fields[i].adv).collect::<Vec<_>>()))
+        .filter(|(_, _, f)| !f.is_empty())
+        .collect();
+    let heights: Vec<(i32, i32)> = groups.iter().map(|(c, _, f)| (*c, 46 + f.len() as i32 * ROW_H + 8 + 14)).collect();
     let cols = assign_columns(&heights, ncols);
     let mut col_y = vec![cards_y; ncols];
-    for ((_, title, idx), c) in st.groups.iter().zip(cols) {
+    for ((_, title, idx), c) in groups.iter().zip(cols) {
         let x = MARGIN + c as i32 * (col_w + COL_GAP);
         let y = col_y[c];
         let card_h = 46 + idx.len() as i32 * ROW_H + 8;
@@ -776,17 +805,18 @@ unsafe fn plan(st: &Settings, width: i32) -> Plan {
         }
     }
 
-    // ---- rodapé: aviso e botões na mesma linha, ou o aviso em cima quando é estreito ----
+    // ---- rodapé: "Mais opções" à esquerda (com o aviso de salvo ao lado), botões à direita ----
     let fy = col_y.iter().copied().max().unwrap_or(cards_y) + 4;
     let inner = width - 2 * MARGIN;
-    let btns_w = 120 + 110 + 168;
-    let by = if inner >= btns_w + 16 + 420 {
-        paint.push(Paint::Text { rc: rect(MARGIN, fy + 9, inner - btns_w - 16, 20), text: FOOTER.into(), font: F_SMALL, color: C_MUTED });
-        fy
-    } else {
-        paint.push(Paint::Text { rc: rect(MARGIN, fy + 4, inner, 20), text: FOOTER.into(), font: F_SMALL, color: C_MUTED });
-        fy + 30
-    };
+    let btns_w = 120 + 110 + if adv { 168 } else { 0 };
+    let adv_w = 150;
+    let by = if inner >= btns_w + 16 + adv_w { fy } else { fy + 44 };
+    if let Ok(h) = GetDlgItem(st.hwnd, ID_ADV as i32) {
+        moves.push((h, rect(MARGIN, fy, adv_w, 36)));
+    }
+    // onde aparece "✓ Salvo e aplicado"
+    let note_w = (inner - adv_w - 12 - if by == fy { btns_w + 12 } else { 0 }).max(0);
+    paint.push(Paint::Text { rc: rect(MARGIN + adv_w + 12, fy + 8, note_w, 20), text: String::new(), font: F_SMALL, color: C_MUTED });
     let bx = width - MARGIN - 120;
     for (id, x, w) in [(ID_SAVE, bx, 120), (ID_CANCEL, bx - 110, 102), (ID_DEFAULTS, bx - 110 - 168, 160)] {
         if let Ok(h) = GetDlgItem(st.hwnd, id as i32) {
@@ -796,7 +826,6 @@ unsafe fn plan(st: &Settings, width: i32) -> Plan {
     Plan { moves, paint, sep_y, height: s(by + 36 + MARGIN) }
 }
 
-const FOOTER: &str = "Fechar esta janela não encerra o overlay: ele continua na bandeja.";
 
 /// Reposiciona tudo para o tamanho atual da janela e a rolagem. Devolve (altura do conteúdo, altura visível, rolagem).
 unsafe fn place(st: &Settings) -> (i32, i32, i32) {
@@ -868,6 +897,31 @@ fn relayout() {
 }
 
 /// Rola até `pos` (px reais).
+/// Ajusta a altura da janela ao conteúdo (sem passar da tela). `only_shrink`: só diminui.
+unsafe fn fit_height(hwnd: HWND, only_shrink: bool) {
+    if IsZoomed(hwnd).as_bool() {
+        return;
+    }
+    let need = SETTINGS.with(|s| {
+        let s = s.try_borrow().ok()?;
+        let st = s.as_ref()?;
+        let mut rc = RECT::default();
+        let _ = GetClientRect(st.hwnd, &mut rc);
+        Some((plan(st, (rc.right * 96 / st.dpi).max(MIN_W)).height, st.dpi, rc.bottom))
+    });
+    let Some((content, dpi, cur)) = need else { return };
+    if only_shrink && content >= cur {
+        return;
+    }
+    let mut wr = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut wr);
+    let (_, fh) = frame_size(dpi);
+    let m = crate::win::monitor_rect(POINT { x: wr.left + 10, y: wr.top + 10 });
+    let max_h = (m.bottom - wr.top.max(m.top) - 48 * dpi / 96).max(MIN_H * dpi / 96 + fh);
+    let h = (content + fh).clamp(MIN_H * dpi / 96 + fh, max_h);
+    let _ = SetWindowPos(hwnd, None, 0, 0, wr.right - wr.left, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 fn scroll_to(pos: i32) {
     let changed = SETTINGS.with(|s| {
         s.try_borrow().ok().and_then(|s| {
@@ -1040,13 +1094,20 @@ unsafe fn build_settings(
             }
         };
         g.2.push(fields.len());
-        fields.push(Field { key: r.key, label: r.label, kind: r.kind, hwnd: h, checked: Cell::new(false) });
+        if r.adv && !advanced() {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        fields.push(Field { key: r.key, label: r.label, kind: r.kind, hwnd: h, checked: Cell::new(false), adv: r.adv });
     }
 
     // ---- rodapé ----
     owner_btn("Salvar", ID_SAVE);
     owner_btn("Fechar", ID_CANCEL);
-    owner_btn("Restaurar padrões", ID_DEFAULTS);
+    let def = owner_btn("Restaurar padrões", ID_DEFAULTS);
+    if !advanced() {
+        let _ = ShowWindow(def, SW_HIDE);
+    }
+    owner_btn("", ID_ADV);
 
     if !icon.is_invalid() {
         SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
@@ -1094,6 +1155,11 @@ unsafe fn build_settings(
     let (x, y) = if visible { (m.left + (mw - ww) / 2, (m.top + (mh - s(48) - wh) / 2).max(m.top)) } else { (-20000, -20000) };
     let _ = SetWindowPos(hwnd, None, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
     relayout();
+    // tamanho guardado maior que o conteúdo (ex.: antes de esconder as opções avançadas)
+    if visible && !maximized {
+        fit_height(hwnd, true);
+        relayout();
+    }
     if visible {
         let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
@@ -1118,6 +1184,10 @@ unsafe fn round_rect(hdc: HDC, rc: &RECT, fill: u32, edge: u32, radius: i32) {
 }
 
 unsafe fn text(hdc: HDC, font: HFONT, s: &str, rc: &RECT, color: u32, flags: DRAW_TEXT_FORMAT) {
+    // texto vazio: DrawTextW recebe um ponteiro inválido e derruba o programa
+    if s.is_empty() {
+        return;
+    }
     SelectObject(hdc, font);
     SetTextColor(hdc, COLORREF(color));
     let mut t: Vec<u16> = s.encode_utf16().collect();
@@ -1168,17 +1238,9 @@ unsafe fn paint_window(st: &Settings, hdc: HDC, rc: &RECT) {
     if !stt.league.is_empty() {
         info.push(stt.league.clone());
     }
-    if stt.items > 0 {
-        info.push(format!("{} preços do poe.ninja, atualizados {}", stt.items, age_text(stt.age_secs)));
-    } else {
-        info.push("baixando preços…".into());
-    }
-    if stt.gems_total > 0 {
-        info.push(if stt.gems_done < stt.gems_total {
-            format!("gemas de runeshape {}/{}", stt.gems_done, stt.gems_total)
-        } else {
-            "gemas de runeshape prontas".into()
-        });
+    info.push(if stt.items > 0 { format!("preços {}", age_text(stt.age_secs)) } else { "baixando preços…".into() });
+    if stt.gems_total > 0 && stt.gems_done < stt.gems_total {
+        info.push(format!("buscando gemas {}/{}", stt.gems_done, stt.gems_total));
     }
     let rest = format!("·  {}", info.join("  ·  "));
     text(hdc, st.fonts[F_BODY], &rest, &line, C_MUTED, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
@@ -1206,9 +1268,7 @@ unsafe fn paint_window(st: &Settings, hdc: HDC, rc: &RECT) {
     let note = st.note.borrow();
     if !note.is_empty() {
         if let Some(Paint::Text { rc: r, .. }) = paint.iter().rev().find(|p| matches!(p, Paint::Text { font: F_SMALL, .. })) {
-            let r = off(r);
-            let r2 = RECT { top: r.top - s(20), bottom: r.top - s(2), ..r };
-            text(hdc, st.fonts[F_HEAD], &note, &r2, C_GREEN, DT_LEFT | DT_VCENTER);
+            text(hdc, st.fonts[F_HEAD], &note, &off(r), C_GREEN, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
 }
@@ -1265,6 +1325,7 @@ unsafe fn draw_item(st: &Settings, d: &DRAWITEMSTRUCT) {
         ID_SAVE => ("Salvar".to_string(), false),
         ID_CANCEL => ("Fechar".to_string(), false),
         ID_DEFAULTS => ("Restaurar padrões".to_string(), false),
+        ID_ADV => ((if advanced() { "Menos opções  ▴" } else { "Mais opções  ▾" }).to_string(), false),
         _ => (String::new(), false),
     };
     let primary = id == ID_SAVE || id == A_UPDATE;
@@ -1356,6 +1417,26 @@ fn read(st: &Settings) -> Result<Config, (HWND, String)> {
                         None => continue, // valor estranho vindo do arquivo: mantém
                     }
                 }
+                Kind::Text(_) if f.key.starts_with("hotkey") => {
+                    let t = window_text(f.hwnd).replace(' ', "");
+                    if crate::config::parse_combo(&t).is_none() {
+                        return Err((
+                            f.hwnd,
+                            format!("\"{}\": use uma tecla como Alt+F, Ctrl+D, Ctrl+Shift+Q ou F5.", f.label),
+                        ));
+                    }
+                    // "alt+f" -> "Alt+F"
+                    let pretty: Vec<String> = t
+                        .split('+')
+                        .map(|p| match p.to_ascii_uppercase().as_str() {
+                            "CTRL" | "CONTROL" => "Ctrl".into(),
+                            "ALT" => "Alt".into(),
+                            "SHIFT" => "Shift".into(),
+                            k => k.to_string(),
+                        })
+                        .collect();
+                    Value::from(pretty.join("+"))
+                }
                 Kind::Text(_) => {
                     let t = window_text(f.hwnd);
                     Value::from(if t.is_empty() { "auto".to_string() } else { t })
@@ -1378,6 +1459,8 @@ fn read(st: &Settings) -> Result<Config, (HWND, String)> {
 enum Action {
     None,
     Close,
+    /// mudou o que aparece: refaz o layout e ajusta a altura da janela ao conteúdo
+    Fit,
     Repaint,
     Error(HWND, HWND, String),
 }
@@ -1502,6 +1585,20 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         Err((ctrl, m)) => Action::Error(hwnd, ctrl, m),
                     },
                     ID_CANCEL => Action::Close,
+                    ID_ADV => {
+                        let on = !advanced();
+                        ADVANCED.store(on, std::sync::atomic::Ordering::Relaxed);
+                        for f in st.fields.iter().filter(|f| f.adv) {
+                            let _ = ShowWindow(f.hwnd, if on { SW_SHOWNA } else { SW_HIDE });
+                        }
+                        if let Ok(b) = GetDlgItem(hwnd, ID_DEFAULTS as i32) {
+                            let _ = ShowWindow(b, if on { SW_SHOWNA } else { SW_HIDE });
+                        }
+                        if let Ok(b) = GetDlgItem(hwnd, ID_ADV as i32) {
+                            let _ = InvalidateRect(b, None, false);
+                        }
+                        Action::Fit
+                    }
                     ID_DEFAULTS => {
                         fill(st, &Config::default());
                         *st.note.borrow_mut() = "Padrões carregados: clique em Salvar para aplicar".into();
@@ -1547,6 +1644,10 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 Action::Repaint => {
                     let _ = InvalidateRect(hwnd, None, false);
+                }
+                Action::Fit => {
+                    fit_height(hwnd, false);
+                    relayout();
                 }
                 Action::Error(owner, ctrl, m) => {
                     let t = wide(&m);

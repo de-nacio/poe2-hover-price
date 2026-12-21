@@ -42,6 +42,12 @@ pub struct Config {
     pub open_launcher: bool,
     /// ritual: prende o preço em cima de cada item da janela de favores
     pub ritual_pins: bool,
+    /// monstro preso por essências: preço ao lado de cada essência no painel dele
+    pub essence_prices: bool,
+    /// essências no stash: moldura colorida (vender / Vaal / Greater boa) e preço em cada uma
+    pub stash_essences: bool,
+    /// rótulo com detalhes: mods usados na busca, menor preço, categoria, aviso de OCR
+    pub hud_details: bool,
     /// itens com preço do trade (brancos, mágicos, raros, gemas): só busca ao apertar o atalho
     pub trade_on_hotkey: bool,
     /// atalho que busca o preço no trade do item sob o mouse
@@ -88,6 +94,9 @@ impl Default for Config {
             runeshape_auto: true,
             open_launcher: true,
             ritual_pins: true,
+            essence_prices: true,
+            stash_essences: true,
+            hud_details: false,
             trade_on_hotkey: true,
             hotkey_trade: "Alt+F".into(),
             update_mode: "ask".into(),
@@ -165,6 +174,19 @@ runeshape_auto = {runeshape_auto}
 # fica preso em cima dele, e o mais valioso ganha destaque
 ritual_pins = {ritual_pins}
 
+# Monstro preso por essências: com o mouse nele, o preço de cada essência aparece ao lado
+# do nome no painel do monstro (topo da tela), e o total quando há mais de uma
+essence_prices = {essence_prices}
+
+# Essências no stash: reconhece cada uma pelo ícone e mostra o preço e uma moldura,
+# pela conta com os preços do poe.ninja e as receitas do Forgemaster:
+# vermelho = vender, azul = subir (3 iguais = 1 do nível acima), verde = fundir
+# (3 Greater/Perfect = 1 aleatória do mesmo nível); "a→b" = vale a, passa a valer b
+stash_essences = {stash_essences}
+
+# Rótulo com detalhes: mods usados na busca, menor preço, categoria e aviso de OCR
+hud_details = {hud_details}
+
 # Itens cujo preço vem do trade (brancos, mágicos, raros, não identificados, gemas):
 # true = só busca quando você aperta o atalho (evita gastar o limite do trade à toa);
 # false = busca sozinho ao parar o mouse. Itens do poe.ninja sempre aparecem só com o mouse.
@@ -219,6 +241,9 @@ debug = {debug}
         runeshape_auto = c.runeshape_auto,
         open_launcher = c.open_launcher,
         ritual_pins = c.ritual_pins,
+        essence_prices = c.essence_prices,
+        stash_essences = c.stash_essences,
+        hud_details = c.hud_details,
         trade_on_hotkey = c.trade_on_hotkey,
         hotkey_trade = q(&c.hotkey_trade),
         update_mode = q(&c.update_mode),

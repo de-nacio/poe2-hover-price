@@ -5,6 +5,7 @@
 //!   - item mágico/raro -> tier de cada mod -> busca no trade com os 3 melhores tiers
 
 mod config;
+mod essence;
 mod gem;
 mod icons;
 mod item;
@@ -15,6 +16,7 @@ mod overlay;
 mod prices;
 mod ritual;
 mod runeshape;
+mod stash;
 mod trade;
 mod ui;
 mod updater;
@@ -92,6 +94,9 @@ fn main() {
         }
         Some("--runeshape-file") => cli_runeshape_file(&cfg, &args[1..]),
         Some("--ritual-file") => cli_ritual_file(&cfg, &args[1..]),
+        Some("--essence-file") => cli_essence_file(&cfg, &args[1..]),
+        Some("--stash-file") => cli_stash_file(&cfg, &args[1..]),
+        Some("--hud-gallery") => cli_hud_gallery(&cfg, &args[1..]),
         Some("--runeshapes") => {
             let db = load_db_blocking(&cfg);
             let gp = runeshape::GemPrices::load();
@@ -108,12 +113,13 @@ fn main() {
                 age_secs: 720,
                 gems_done: 23,
                 gems_total: 58,
-                update_label: Some("versão 1.2.0 disponível".into()),
-                update_button: Some("Atualizar para 1.2.0".into()),
                 ..Default::default()
             };
             let num = |i: usize| args.get(i).and_then(|a| a.parse::<i32>().ok());
             let size = num(2).zip(num(3));
+            if args.iter().any(|a| a == "adv") {
+                ui::set_advanced(true);
+            }
             match ui::snapshot(&cfg, &["Conquerors of Wraeclast".into()], status, std::path::Path::new(&out), size, num(4).unwrap_or(0)) {
                 Ok(()) => println!("salvo em {out}"),
                 Err(e) => eprintln!("erro: {e}"),
@@ -397,6 +403,124 @@ enum Scan {
     Ritual(bool),
     /// grade do ritual lida: casas ocupadas e itens reconhecidos pelo ícone (com valor)
     RitualItems(ritual::Grid, Vec<bool>, Vec<(ritual::Found, f64)>),
+    /// essências do monstro preso sob o mouse (vazio = sem painel)
+    Essences(Vec<essence::EssRow>),
+    /// essências reconhecidas no stash (vazio = nenhuma)
+    Stash(Vec<stash::Mark>),
+}
+
+/// Lê o painel do monstro no topo da tela e devolve as essências (posições na tela).
+fn scan_essences(cfg: &Config, engine: &ocr::Ocr, db: &PriceDb, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Vec<essence::EssRow> {
+    let (x, y, w, h) = rect;
+    let mut img = match raw {
+        Some(r) => r,
+        None => match win::capture(x, y, w, h) {
+            Ok(i) => i,
+            Err(_) => return Vec::new(),
+        },
+    };
+    if cfg.ocr_preprocess {
+        ocr::preprocess(&mut img);
+    }
+    let Ok(lines) = engine.recognize(&img, w, h) else { return Vec::new() };
+    let mut rows = essence::find(&lines, db);
+    for r in &mut rows {
+        r.y += y as f32;
+        r.right += x as f32;
+    }
+    rows
+}
+
+/// Leitor só do painel do monstro preso, ~6x por segundo: o painel só aparece enquanto o mouse
+/// está no monstro, então precisa ser rápido. Só faz OCR quando há texto azul de essência na faixa.
+fn spawn_essence_scanner(scfg: SharedCfg, shared: SharedDb, active: Arc<AtomicBool>, tx: Sender<Scan>) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let mut engine: Option<(String, ocr::Ocr)> = None;
+        let mut shown = false;
+        let mut misses = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(150));
+            let cfg = scfg.read().unwrap().clone();
+            if !active.load(Ordering::Relaxed) || !cfg.essence_prices {
+                if shown {
+                    shown = false;
+                    let _ = tx.send(Scan::Essences(Vec::new()));
+                }
+                continue;
+            }
+            if engine.as_ref().map_or(true, |(l, _)| *l != cfg.ocr_language) {
+                engine = ocr::Ocr::new(&cfg.ocr_language).ok().map(|e| (cfg.ocr_language.clone(), e));
+            }
+            let Some((_, e)) = &engine else { continue };
+            let mut p = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+            }
+            let rect = essence::panel_rect(win::monitor_rect(p));
+            let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) else { continue };
+            let rows = if essence::has_essence_color(&img, rect.2 as usize, rect.3 as usize) {
+                let db = shared.read().unwrap().clone();
+                scan_essences(&cfg, e, &db, rect, Some(img))
+            } else {
+                Vec::new()
+            };
+            if rows.is_empty() {
+                // uma leitura falha não apaga o preço; duas seguidas (~0,3 s) sim
+                misses += 1;
+                if shown && misses >= 2 {
+                    shown = false;
+                    if tx.send(Scan::Essences(Vec::new())).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+            misses = 0;
+            shown = true;
+            if tx.send(Scan::Essences(rows)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Preço ao lado de cada essência (depois do ícone) e o total quando há mais de uma.
+fn essence_lines(cfg: &Config, db: &PriceDb, rows: &[essence::EssRow]) -> (Vec<Line>, i32, i32) {
+    let lh = overlay::small_line_height();
+    let top = rows.iter().map(|r| (r.y + r.h / 2.0) as i32 - lh / 2).min().unwrap_or(0);
+    // o ícone da essência fica logo depois do texto, mais ou menos do tamanho de 1,6 linha
+    let right = rows.iter().map(|r| (r.right + r.h * 1.8) as i32).max().unwrap_or(0);
+    let mode = cfg.display_currency.as_str();
+    let priced: Vec<f64> = rows.iter().filter_map(|r| r.value).collect();
+    let best = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.value.map(|v| (i, v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+        .filter(|_| priced.len() > 1);
+    let mut lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let at = (r.y + r.h / 2.0) as i32 - lh / 2 - top;
+            let line = match r.value {
+                Some(v) if best == Some(i) => Line::small(format!("★ {}", prices::fmt_value(db, v, mode)), value_color(db, v)).hl(),
+                Some(v) => Line::small(prices::fmt_value(db, v, mode), value_color(db, v)),
+                None => Line::small("—", GRAY),
+            };
+            line.at(at)
+        })
+        .collect();
+    if priced.len() > 1 {
+        let total: f64 = priced.iter().sum();
+        let last = rows.iter().map(|r| (r.y + r.h / 2.0) as i32 - lh / 2 - top).max().unwrap_or(0);
+        lines.push(Line::small(format!("= {}", prices::fmt_value(db, total, mode)), GRAY).at(last + lh + 4));
+    }
+    (lines, right + 8, top)
 }
 
 /// A janela "Favours" do ritual está na tela?
@@ -442,14 +566,18 @@ fn spawn_rows_scanner(scfg: SharedCfg, shared: SharedDb, icons: icons::SharedIco
         let mut found = false;
         // última grade lida (para não ler com o tooltip de um item cobrindo a grade)
         let mut last_grid: Option<(ritual::Grid, Vec<bool>)> = None;
+        // últimas essências do stash (o tooltip de uma cobre as vizinhas: não relê com o mouse em cima)
+        let mut last_marks: Vec<stash::Mark> = Vec::new();
         loop {
             std::thread::sleep(Duration::from_millis(if found { 700 } else { 1100 }));
             let cfg = scfg.read().unwrap().clone();
-            if !active.load(Ordering::Relaxed) || (!cfg.runeshape_auto && !cfg.ritual_pins) {
+            if !active.load(Ordering::Relaxed) || (!cfg.runeshape_auto && !cfg.ritual_pins && !cfg.stash_essences) {
                 if found {
                     found = false;
                     let _ = tx.send(Scan::Rows(Vec::new()));
                     let _ = tx.send(Scan::Ritual(false));
+                    let _ = tx.send(Scan::Stash(Vec::new()));
+                    last_marks.clear();
                 }
                 continue;
             }
@@ -499,6 +627,35 @@ fn spawn_rows_scanner(scfg: SharedCfg, shared: SharedDb, icons: icons::SharedIco
                 } else if anchor.is_none() {
                     last_grid = None;
                 }
+                if anchor.is_some() {
+                    // janela do ritual aberta: o stash não está
+                    if !last_marks.is_empty() {
+                        last_marks.clear();
+                        let _ = tx.send(Scan::Stash(Vec::new()));
+                    }
+                    continue;
+                }
+            }
+            if cfg.stash_essences {
+                let over = last_marks.iter().any(|mk| {
+                    let s = mk.slot;
+                    p.x >= s.x && p.x < s.x + s.w && p.y >= s.y && p.y < s.y + s.h
+                });
+                if !over {
+                    let rect = stash::stash_rect(m);
+                    if let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) {
+                        let db = shared.read().unwrap().clone();
+                        let ic = icons.read().unwrap().clone();
+                        let marks = stash::read(&img, rect.2 as usize, rect.3 as usize, rect.0, rect.1, (m.bottom - m.top) as f32, &db, &ic.icons);
+                        found |= !marks.is_empty();
+                        last_marks = marks.clone();
+                        if tx.send(Scan::Stash(marks)).is_err() {
+                            return;
+                        }
+                    }
+                } else {
+                    found = true;
+                }
             }
         }
     });
@@ -527,11 +684,11 @@ fn row_lines(cfg: &Config, db: &PriceDb, gp: &runeshape::GemPrices, rows: &[rune
             let at = (r.y + r.h / 2.0) as i32 - lh / 2 - top;
             let line = match *v {
                 Some(v) if best == Some(i) => {
-                    Line::small(format!("◀ ★ {}", prices::fmt_value(db, v, &cfg.display_currency)), value_color(db, v)).hl()
+                    Line::small(format!("★ {}", prices::fmt_value(db, v, &cfg.display_currency)), value_color(db, v)).hl()
                 }
                 Some(v) => Line::small(prices::fmt_value(db, v, &cfg.display_currency), value_color(db, v)),
-                None if r.recipe.needs_trade() => Line::small("buscando…", GRAY),
-                None => Line::small("sem preço", GRAY),
+                None if r.recipe.needs_trade() => Line::small("…", GRAY),
+                None => Line::small("—", GRAY),
             };
             line.at(at)
         })
@@ -679,14 +836,15 @@ fn label_lines(cfg: &Config, db: &PriceDb, f: &Found) -> Vec<Line> {
             value_color(db, e.min * n as f64),
         ));
     }
-    let mut info = format!("{} · {}", e.name, e.category);
-    if let Some(l) = e.listings {
-        if l < 5 {
-            info.push_str(&format!(" · só {l} anúncios"));
-        }
+    let mut info = e.name.clone();
+    if let Some(l) = e.listings.filter(|l| *l < 5) {
+        info.push_str(&format!(" · só {l} anúncios"));
     }
-    if !f.exact {
-        info.push_str(" · ~OCR");
+    if cfg.hud_details {
+        info.push_str(&format!(" · {}", e.category));
+        if !f.exact {
+            info.push_str(" · ~OCR");
+        }
     }
     lines.push(Line::small(info, GRAY));
     lines
@@ -725,27 +883,27 @@ fn gem_lines(cfg: &Config, db: &PriceDb, g: &GemInfo, trade: Option<&TradeOut>, 
         desc.push_str(&format!(" · nível {}", g.level));
     }
     if g.quality > 0 {
-        desc.push_str(&format!(" · {}% qualidade", g.quality));
+        desc.push_str(&format!(" · {}%", g.quality));
     }
     if g.corrupted {
         desc.push_str(" · corrompida");
     }
-    let mut info = String::from("Gema");
+    let mut lines = vec![head, Line::small(desc, WHITE)];
     if let Some(TradeOut::Prices { prices, total, .. }) = trade {
-        info.push_str(&format!(" · {total} anúncios"));
-        if let Some(min) = prices.first() {
-            info.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
-        }
+        let mut info = format!("{total} anúncios");
         match used {
-            2 if g.quality > 0 => info.push_str(" · busca sem a qualidade"),
-            1 if g.level > 0 || g.quality > 0 => info.push_str(" · busca só pelo nome"),
+            2 if g.quality > 0 => info.push_str(" · sem a qualidade"),
+            1 if g.level > 0 || g.quality > 0 => info.push_str(" · só pelo nome"),
             _ => {}
         }
+        if cfg.hud_details {
+            if let Some(min) = prices.first() {
+                info.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
+            }
+        }
+        lines.push(Line::small(info, GRAY));
     }
-    if !g.exact {
-        info.push_str(" · ~OCR");
-    }
-    vec![head, Line::small(desc, WHITE), Line::small(info, GRAY)]
+    lines
 }
 
 /// O que está no rótulo esperando o trade: item mágico/raro ou gema.
@@ -776,8 +934,8 @@ impl Target {
 
 fn wait_head(cfg: &Config, wait: Wait) -> Line {
     match wait {
-        Wait::Searching => Line::big("buscando no trade…", GRAY),
-        Wait::Hotkey => Line::big(format!("{}: buscar preço", cfg.hotkey_trade), GOLD),
+        Wait::Searching => Line::big("buscando…", GRAY),
+        Wait::Hotkey => Line::big(format!("{}  buscar preço", cfg.hotkey_trade), GOLD),
         Wait::Idle => Line::big("…", GRAY),
     }
 }
@@ -803,13 +961,13 @@ fn unid_unique_lines(db: &PriceDb, mode: &str, it: &ItemInfo) -> Vec<Line> {
     };
     let mut lines = vec![
         head,
-        Line::small(format!("Único não identificado · {} · pode ser:", it.base), GRAY),
+        Line::small(format!("{} não identificado, pode ser:", it.base), GRAY),
     ];
     for (name, v) in list.iter().take(5) {
-        lines.push(Line::small(format!("{}   {name}", prices::fmt_value(db, *v, mode)), value_color(db, *v)));
+        lines.push(Line::small(format!("{}\t{name}", prices::fmt_value(db, *v, mode)), value_color(db, *v)));
     }
     if list.len() > 5 {
-        lines.push(Line::small(format!("+ {} mais baratos", list.len() - 5), GRAY));
+        lines.push(Line::small(format!("+{} mais baratos", list.len() - 5), GRAY));
     }
     lines
 }
@@ -834,7 +992,10 @@ fn item_lines(
         None => wait_head(cfg, wait),
     };
     let mut lines = vec![head];
-    let mut info = format!("{}{} {}", it.rarity.label(), if it.unidentified { " não id." } else { "" }, it.base);
+    let mut info = if cfg.hud_details { format!("{} {}", it.rarity.label(), it.base) } else { it.base.clone() };
+    if it.unidentified {
+        info.push_str(" · não id.");
+    }
     if let Some(l) = it.item_level {
         info.push_str(&format!(" · ilvl {l}"));
     }
@@ -850,25 +1011,27 @@ fn item_lines(
     lines.push(Line::small(info, GRAY));
     if let Some(TradeOut::Prices { prices, total, .. }) = trade {
         let mut stats = format!("{total} anúncios");
-        if let Some(min) = prices.first() {
-            stats.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
-        }
         if base_search {
             stats.push_str(match used {
-                3 => " · busca: base, ilvl e qualidade",
-                2 if it.item_level.is_some() => " · busca: base e ilvl",
-                2 => " · busca: base e qualidade",
-                _ if it.item_level.is_some() || it.quality > 0 => " · busca só pela base",
-                _ => " · busca pela base",
+                3 => " · base, ilvl e qualidade",
+                2 if it.item_level.is_some() => " · base e ilvl",
+                2 => " · base e qualidade",
+                _ => " · só a base",
             });
         } else if used > 0 {
-            stats.push_str(&format!(" · {}", trade::mod_search_label(used, filters.len())));
+            let (need, n) = (used / 10, filters.len());
+            stats.push_str(&if need >= n { format!(" · todos os {n} mods") } else { format!(" · {need} de {n} mods") });
+        }
+        if cfg.hud_details {
+            if let Some(min) = prices.first() {
+                stats.push_str(&format!(" · mín {}", prices::fmt_value(db, *min, mode)));
+            }
         }
         lines.push(Line::small(stats, GRAY));
     } else if base_search && !it.unidentified && it.rarity != Rarity::Normal {
         lines.push(Line::small("mods não reconhecidos: preço da base", GRAY));
     }
-    if base_search {
+    if base_search || !cfg.hud_details {
         return lines;
     }
     for f in &filters {
@@ -893,23 +1056,15 @@ fn panel_lines(cfg: &Config, db: &PriceDb, hist: &[Seen], paused: bool) -> Vec<L
     let mut v: Vec<&Seen> = hist.iter().collect();
     v.sort_by(|a, b| (b.entry.min * b.stack as f64).total_cmp(&(a.entry.min * a.stack as f64)));
     let mode = cfg.display_currency.as_str();
-    let mut lines = vec![Line::small(
-        format!(
-            "Itens vistos{} · {} oculta · {} limpa",
-            if paused { " (PAUSADO)" } else { "" },
-            cfg.hotkey_panel,
-            cfg.hotkey_clear
-        ),
-        GRAY,
-    )];
+    let mut lines = vec![Line::small(if paused { "Histórico · pausado" } else { "Histórico" }, GRAY)];
     if v.is_empty() {
-        lines.push(Line::small("passe o mouse nos itens…", GRAY));
+        lines.push(Line::small("passe o mouse nos itens", GRAY));
     }
     for s in v.into_iter().take(cfg.panel_max_items) {
         let total = s.entry.min * s.stack as f64;
-        let qty = if s.stack > 1 { format!(" x{}", s.stack) } else { String::new() };
+        let qty = if s.stack > 1 { format!("  x{}", s.stack) } else { String::new() };
         lines.push(Line::small(
-            format!("{}   {}{}", prices::fmt_value(db, total, mode), s.entry.name, qty),
+            format!("{}\t{}{}", prices::fmt_value(db, total, mode), s.entry.name, qty),
             value_color(db, total),
         ));
     }
@@ -1121,8 +1276,12 @@ fn run(mut cfg: Config) {
     let mut pins_dirty = false;
     let icon_db: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
     icons::spawn_builder(shared.clone(), icon_db.clone());
+    spawn_essence_scanner(scfg.clone(), shared.clone(), rows_active.clone(), rows_tx.clone());
     spawn_rows_scanner(scfg.clone(), shared.clone(), icon_db.clone(), rows_active.clone(), rows_tx);
     let mut rows: Vec<runeshape::Row> = Vec::new();
+    let mut essences: Vec<essence::EssRow> = Vec::new();
+    let mut stash_marks: Vec<stash::Mark> = Vec::new();
+    let mut stash_dirty = false;
     let mut rows_missing = 0u32;
     let mut rows_drawn = Instant::now();
 
@@ -1391,9 +1550,27 @@ fn run(mut cfg: Config) {
 
         // Janela de runeshapes do jogo: preço ao lado de cada linha
         let mut rows_changed = false;
+        let mut essences_changed = false;
         while let Ok(msg) = rows_rx.try_recv() {
             let found = match msg {
                 Scan::Rows(r) => r,
+                Scan::Stash(mk) => {
+                    if mk.len() != stash_marks.len() || mk.iter().zip(&stash_marks).any(|(a, b)| a.slot != b.slot || a.name != b.name) {
+                        stash_dirty = true;
+                    }
+                    stash_marks = mk;
+                    continue;
+                }
+                Scan::Essences(e) => {
+                    // redesenha só se mudou (lê ~6x por segundo; redesenhar sempre pisca)
+                    let same = e.len() == essences.len()
+                        && e.iter().zip(&essences).all(|(a, b)| a.name == b.name && (a.y - b.y).abs() < 4.0 && (a.right - b.right).abs() < 4.0);
+                    if !same {
+                        essences_changed = true;
+                    }
+                    essences = e;
+                    continue;
+                }
                 Scan::RitualItems(g, occ, items) => {
                     if ritual_open {
                         pins.set_auto(&g, &occ, items);
@@ -1449,6 +1626,28 @@ fn run(mut cfg: Config) {
             ov.show_pins(pin_lines(&cfg, &db, &pins));
         }
         pins_dirty = false;
+        if stash_marks.is_empty() || paused || !focus_ok {
+            ov.hide_marks();
+        } else if stash_dirty || !ov.marks_visible {
+            let db = shared.read().unwrap().clone();
+            let marks = stash_marks
+                .iter()
+                .map(|m| {
+                    let s = m.slot;
+                    let rect = windows::Win32::Foundation::RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h };
+                    (rect, m.advice.map(advice_color), mark_line(&cfg, &db, m))
+                })
+                .collect();
+            ov.show_marks(marks);
+        }
+        stash_dirty = false;
+        if essences.is_empty() || paused || !focus_ok {
+            ov.hide_ess();
+        } else if essences_changed {
+            let db = shared.read().unwrap().clone();
+            let (lines, x, y) = essence_lines(&cfg, &db, &essences);
+            ov.show_ess(lines, x, y);
+        }
         if rows.is_empty() {
             ov.hide_rows();
         } else if rows_changed || rows_drawn.elapsed() > Duration::from_secs(2) {
@@ -1888,6 +2087,285 @@ fn cli_ritual_file(cfg: &Config, args: &[String]) {
     match win::save_bmp(std::path::Path::new(out), &img, w, h) {
         Ok(()) => println!("imagem com os preços: {out}"),
         Err(e) => eprintln!("erro salvando {out}: {e}"),
+    }
+}
+
+/// Cor de cada conselho: vermelho = vender, azul = subir de nível, verde = fundir 3 por 1.
+fn advice_color(a: stash::Advice) -> u32 {
+    match a {
+        stash::Advice::Sell => 0x004848FF,
+        stash::Advice::Upgrade(_) => 0x00FFA050,
+        stash::Advice::Fuse(_) => GREEN,
+    }
+}
+
+/// Etiqueta de uma essência do stash: preço (e o que fazer, na cor).
+fn mark_line(cfg: &Config, db: &PriceDb, m: &stash::Mark) -> Line {
+    let fmt = |v: f64| prices::fmt_value(db, v, &cfg.display_currency);
+    let price = m.value.map(fmt).unwrap_or_else(|| "?".into());
+    // curto: a cor já diz o que fazer; "a→b" = vale a agora, b depois de fundir/subir
+    let bare = |v: f64| {
+        let t = fmt(v);
+        t.rsplit_once(' ').map(|(n, _)| n.to_string()).unwrap_or(t)
+    };
+    let own = m.value.map(bare).unwrap_or_else(|| "?".into());
+    match m.advice {
+        Some(a @ stash::Advice::Sell) => Line::small(price, advice_color(a)),
+        Some(a @ (stash::Advice::Upgrade(v) | stash::Advice::Fuse(v))) => Line::small(format!("{own}→{}", fmt(v)), advice_color(a)),
+        None => Line::small(price, GRAY),
+    }
+}
+
+
+/// Todas as caixas do HUD com exemplos, num print só (para ver o visual sem abrir o jogo).
+fn cli_hud_gallery(cfg: &Config, args: &[String]) {
+    let Some(out) = args.first() else {
+        return eprintln!("uso: --hud-gallery <saida.bmp> [fundo.png]");
+    };
+    let db = load_db_blocking(cfg);
+    let div = db.rate("exalted").map(|r| 1.0 / r).unwrap_or(0.003);
+    let entry = |name: &str, cat: &str, ex: f64, ex_max: f64, listings: Option<u32>| PriceEntry {
+        name: name.into(),
+        category: cat.into(),
+        min: ex * div,
+        max: ex_max * div,
+        listings,
+    };
+    let found = |e: PriceEntry, stack: Option<u32>, exact: bool| matcher::Found { entry: e, stack, exact, ocr_text: String::new(), dist: 0.0 };
+    let hit = |text: &str, tier: u32, ntiers: u32, id: &str, v: f64| item::ModHit {
+        text: text.into(),
+        tier,
+        ntiers,
+        prefix: true,
+        trade_id: Some(id.into()),
+        approx: false,
+        value: Some(v),
+        negate: false,
+    };
+    let rare = ItemInfo {
+        base: "Silk Robe".into(),
+        class: "Body Armour".into(),
+        rarity: Rarity::Rare,
+        name: Some("Doom Shroud".into()),
+        mods: vec![
+            hit("+92 to maximum Energy Shield", 2, 10, "explicit.a", 92.0),
+            hit("+38% to Fire Resistance", 3, 8, "explicit.b", 38.0),
+            hit("+21% to Cold Resistance", 6, 8, "explicit.c", 21.0),
+            hit("+11% to Chaos Resistance", 4, 6, "explicit.d", 11.0),
+        ],
+        unidentified: false,
+        corrupted: false,
+        item_level: Some(81),
+        quality: 0,
+        uses: None,
+        dist: 0.0,
+    };
+    let prices_out = TradeOut::Prices { prices: vec![4.0 * div, 4.5 * div, 5.0 * div, 6.0 * div, 7.0 * div], total: 318, url: String::new() };
+    let gem = GemInfo { name: "Spark".into(), level: 20, quality: 20, corrupted: false, exact: true, dist: 0.0 };
+    let gem_out = TradeOut::Prices { prices: vec![40.0 * div, 42.0 * div, 45.0 * div], total: 12, url: String::new() };
+    let hist = vec![
+        Seen { entry: entry("Divine Orb", "Currency", 321.0, 321.0, None), stack: 1 },
+        Seen { entry: entry("Exalted Orb", "Currency", 1.0, 1.0, None), stack: 37 },
+        Seen { entry: entry("Greater Essence of Haste", "Essences", 15.0, 15.0, None), stack: 1 },
+        Seen { entry: entry("Orb of Annulment", "Currency", 0.2, 0.2, None), stack: 4 },
+    ];
+    let gp = runeshape::GemPrices::load();
+    let ess_rows = vec![
+        essence::EssRow { name: "Perfect Essence of the Body".into(), value: Some(0.6 * div), y: 20.0, h: 22.0, right: 0.0 },
+        essence::EssRow { name: "Greater Essence of Haste".into(), value: Some(15.0 * div), y: 50.0, h: 22.0, right: 0.0 },
+    ];
+    let (ess, _, _) = essence_lines(cfg, &db, &ess_rows);
+    let boxes: Vec<(&str, Vec<Line>)> = vec![
+        ("moeda (pilha)", label_lines(cfg, &db, &found(entry("Exalted Orb", "Currency", 1.0, 1.0, Some(900)), Some(20), true))),
+        ("único", label_lines(cfg, &db, &found(entry("Astramentis", "Accessories", 640.0, 700.0, Some(3)), None, false))),
+        ("raro, esperando atalho", item_lines(cfg, &db, &rare, None, 0, Wait::Hotkey)),
+        ("raro, buscando", item_lines(cfg, &db, &rare, None, 0, Wait::Searching)),
+        ("raro, com preço", item_lines(cfg, &db, &rare, Some(&prices_out), 22, Wait::Idle)),
+        ("gema", gem_lines(cfg, &db, &gem, Some(&gem_out), 3, Wait::Idle)),
+        ("histórico", panel_lines(cfg, &db, &hist, false)),
+        ("runeshapes", runeshape::panel_lines(&db, &gp, &cfg.display_currency, 6, &cfg.hotkey_runeshape, |v| value_color(&db, v))),
+        ("essências do monstro", ess),
+        ("etiqueta ritual", vec![Line::small(format!("★ {}", prices::fmt_value(&db, 12.0 * div, &cfg.display_currency)), GOLD).hl()]),
+    ];
+    // fundo: print do jogo (ou cinza escuro), caixas em duas colunas
+    let (bw, bh) = (1400i32, 1000i32);
+    let mut img = vec![0u8; (bw * bh * 4) as usize];
+    if let Some(Ok((bg, w, h))) = args.get(1).map(|p| ocr::load_image(p)) {
+        for y in 0..bh {
+            for x in 0..bw {
+                let s = (((y % h) * w + (x % w)) * 4) as usize;
+                let d = ((y * bw + x) * 4) as usize;
+                img[d..d + 4].copy_from_slice(&bg[s..s + 4]);
+            }
+        }
+    } else {
+        for px in img.chunks_mut(4) {
+            px.copy_from_slice(&[40, 38, 36, 255]);
+        }
+    }
+    let (mut x, mut y, mut col_w) = (24, 24, 0);
+    for (name, lines) in &boxes {
+        let (pix, w, h) = overlay::render(lines);
+        if y + h + 30 > bh {
+            x += col_w + 40;
+            y = 24;
+            col_w = 0;
+        }
+        println!("{name}: {w}x{h}");
+        // mistura a 92% (como a janela, que tem alfa 235)
+        let a = 235u32;
+        for r in 0..h {
+            for c in 0..w {
+                let (dx, dy) = (x + c, y + r);
+                if dx >= bw || dy >= bh {
+                    continue;
+                }
+                let s = ((r * w + c) * 4) as usize;
+                let d = ((dy * bw + dx) * 4) as usize;
+                // fora da forma arredondada: alfa 0 no render
+                if pix[s + 3] == 0 {
+                    continue;
+                }
+                for k in 0..3 {
+                    img[d + k] = ((pix[s + k] as u32 * a + img[d + k] as u32 * (255 - a)) / 255) as u8;
+                }
+            }
+        }
+        col_w = col_w.max(w);
+        y += h + 26;
+    }
+    match win::save_bmp(std::path::Path::new(out), &img, bw, bh) {
+        Ok(()) => println!("galeria: {out}"),
+        Err(e) => eprintln!("erro salvando {out}: {e}"),
+    }
+}
+
+/// Teste com print do stash: acha as essências pelo ícone e salva o print com as marcas.
+fn cli_stash_file(cfg: &Config, args: &[String]) {
+    let Some(path) = args.first() else {
+        return eprintln!("uso: --stash-file <print> [saida.bmp]");
+    };
+    let db = load_db_blocking(cfg);
+    let (img, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let shared_icons: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
+    let db_arc = Arc::new(db.clone());
+    if shared_icons.read().unwrap().icons.len() < db_arc.icons.len() / 2 {
+        println!("baixando os ícones do poe.ninja ({})...", db_arc.icons.len());
+        let n = icons::update(&db_arc, &shared_icons, &mut Default::default());
+        println!("{n} ícones baixados");
+    }
+    let ic = shared_icons.read().unwrap().clone();
+    let screen_h = args.get(2).and_then(|v| v.parse::<f32>().ok()).unwrap_or(h as f32);
+    let t = Instant::now();
+    let slots = stash::grid_slots(&img, w as usize, h as usize, screen_h);
+    let marks = stash::read(&img, w as usize, h as usize, 0, 0, screen_h, &db, &ic.icons);
+    println!("{} casas com item, {} essências reconhecidas em {} ms", slots.len(), marks.len(), t.elapsed().as_millis());
+    for m in &marks {
+        println!("  ({:>4},{:>4}) {:<34} {:>10}  {:?}", m.slot.x, m.slot.y, m.name, m.value.map(|v| prices::fmt_value(&db, v, &cfg.display_currency)).unwrap_or_default(), m.advice);
+    }
+    for sl in &slots {
+        if !marks.iter().any(|m| m.slot == *sl) {
+            let c = stash::candidates(&img, w as usize, sl, &ic.icons);
+            println!("  ({:>4},{:>4}) não reconhecida: {}", sl.x, sl.y, c.iter().map(|(d, n)| format!("{n} {d:.1}")).collect::<Vec<_>>().join(" | "));
+        }
+    }
+    if let Some(out) = args.get(1) {
+        let mut img = img;
+        let put = |img: &mut Vec<u8>, x: i32, y: i32, c: u32| {
+            if x >= 0 && y >= 0 && x < w && y < h {
+                let d = ((y * w + x) * 4) as usize;
+                img[d] = (c >> 16) as u8;
+                img[d + 1] = (c >> 8) as u8;
+                img[d + 2] = c as u8;
+            }
+        };
+        for s in &slots {
+            for x in s.x..s.x + s.w {
+                put(&mut img, x, s.y, 0x00808080);
+            }
+        }
+        for m in &marks {
+            let line = mark_line(cfg, &db, m);
+            if let Some(a) = m.advice {
+                let c = advice_color(a);
+                for k in 0..3 {
+                    for x in m.slot.x..m.slot.x + m.slot.w {
+                        put(&mut img, x, m.slot.y + k, c);
+                        put(&mut img, x, m.slot.y + m.slot.h - 1 - k, c);
+                    }
+                    for y in m.slot.y..m.slot.y + m.slot.h {
+                        put(&mut img, m.slot.x + k, y, c);
+                        put(&mut img, m.slot.x + m.slot.w - 1 - k, y, c);
+                    }
+                }
+            }
+            let (col, lw, lh) = overlay::render(std::slice::from_ref(&line));
+            let (lx, ly) = (m.slot.x + m.slot.w / 2 - lw / 2, m.slot.y + m.slot.h - lh / 2);
+            for row in 0..lh {
+                for c in 0..lw {
+                    let s = ((row * lw + c) * 4) as usize;
+                    let v = (col[s] as u32) << 16 | (col[s + 1] as u32) << 8 | col[s + 2] as u32;
+                    put(&mut img, lx + c, ly + row, v);
+                }
+            }
+        }
+        match win::save_bmp(std::path::Path::new(out), &img, w, h) {
+            Ok(()) => println!("imagem com as marcas: {out}"),
+            Err(e) => eprintln!("erro salvando {out}: {e}"),
+        }
+    }
+}
+
+/// Teste com print: acha as essências do monstro preso e (opcional) salva o print com os preços.
+fn cli_essence_file(cfg: &Config, args: &[String]) {
+    let Some(path) = args.first() else {
+        return eprintln!("uso: --essence-file <print da tela inteira> [saida.bmp]");
+    };
+    let Some((db, _, engine)) = init_ocr(cfg) else { return };
+    let (img, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let (x, y, cw, ch) = essence::panel_rect(m);
+    let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        let start = ((row * w + x) * 4) as usize;
+        crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
+    }
+    let t = Instant::now();
+    let rows = scan_essences(cfg, &engine, &db, (x, y, cw, ch), Some(crop));
+    println!("área {x},{y} {cw}x{ch} · {} essências em {} ms", rows.len(), t.elapsed().as_millis());
+    let (lines, lx, ly) = essence_lines(cfg, &db, &rows);
+    for r in &rows {
+        println!("  y={:>4.0} fim x={:>4.0}  {}  ->  {:?}", r.y, r.right, r.name, r.value);
+    }
+    for l in &lines {
+        println!("  rótulo: {}", l.text);
+    }
+    if let Some(out) = args.get(1) {
+        let (col, cw2, ch2) = overlay::render(&lines);
+        let mut img = img;
+        let oy = ly - overlay::PAD;
+        for row in 0..ch2 {
+            for c in 0..cw2 {
+                let (dx, dy) = (lx + c, oy + row);
+                if dx < 0 || dy < 0 || dx >= w || dy >= h {
+                    continue;
+                }
+                let s = ((row * cw2 + c) * 4) as usize;
+                let d = ((dy * w + dx) * 4) as usize;
+                img[d..d + 3].copy_from_slice(&col[s..s + 3]);
+                img[d + 3] = 255;
+            }
+        }
+        match win::save_bmp(std::path::Path::new(out), &img, w, h) {
+            Ok(()) => println!("imagem com os preços: {out}"),
+            Err(e) => eprintln!("erro salvando {out}: {e}"),
+        }
     }
 }
 

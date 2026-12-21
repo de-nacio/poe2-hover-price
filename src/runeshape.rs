@@ -313,20 +313,21 @@ pub fn panel_lines(
     let mut priced: Vec<(&Recipe, f64)> = recipes().iter().filter_map(|r| value(db, gp, r).map(|v| (r, v))).collect();
     priced.sort_by(|a, b| b.1.total_cmp(&a.1));
     let (done, total) = gp.progress(&db.league);
-    let gems = if done < total { format!(" · gemas no trade {done}/{total}") } else { String::new() };
-    let mut lines = vec![Line::small(format!("Runeshapes{gems} · {hotkey} fecha"), GRAY)];
+    let _ = hotkey;
+    let gems = if done < total { format!(" · buscando gemas {done}/{total}") } else { String::new() };
+    let mut lines = vec![Line::small(format!("Runeshapes{gems}"), GRAY)];
     for (i, (r, v)) in priced.iter().take(max_items).enumerate() {
-        let lvl = r.level.map(|l| format!(" (nível {l})")).unwrap_or_default();
+        let lvl = r.level.map(|l| format!(" {l}")).unwrap_or_default();
         let star = if i == 0 { "★ " } else { "" };
         let line = Line::small(
-            format!("{star}{}   {}{lvl}   ← {}", crate::prices::fmt_value(db, *v, mode), r.name, r.runes.join(" + ")),
+            format!("{star}{}\t{}{lvl}   ·   {}", crate::prices::fmt_value(db, *v, mode), r.name, r.runes.join(" + ")),
             color(*v),
         );
         lines.push(if i == 0 { line.hl() } else { line });
     }
     let unpriced = recipes().len() - priced.len();
     if unpriced > 0 {
-        lines.push(Line::small(format!("+ {unpriced} sem preço (únicos aleatórios, gemas ainda na fila…)"), GRAY));
+        lines.push(Line::small(format!("+{unpriced} sem preço"), GRAY));
     }
     lines
 }

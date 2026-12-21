@@ -262,12 +262,12 @@ pub struct Found {
 
 /// Aceita o melhor ícone quando ele é bem parecido e ganha do segundo colocado com folga; quanto
 /// menos parecido, mais folga precisa (pedaços de itens sem preço, como raros, ficam de fora).
-fn accept(diff: f32, second: f32) -> bool {
+pub fn accept(diff: f32, second: f32) -> bool {
     let margin = second - diff;
     (diff <= 12.0 && margin >= 1.5) || (diff <= 16.0 && margin >= 2.5) || (diff <= 19.0 && margin >= 4.0)
 }
 
-fn diff(region: &[u8], icon: &Icon) -> Option<f32> {
+pub fn diff(region: &[u8], icon: &Icon) -> Option<f32> {
     let (w, h) = (icon.w as usize * S, icon.h as usize * S);
     let small = icon.w == 1 && icon.h == 1;
     let (mut sum, mut n) = (0u32, 0u32);

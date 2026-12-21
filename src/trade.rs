@@ -430,6 +430,7 @@ pub fn build_queries(item: &ItemInfo, margin: u32, status: &str) -> Vec<(usize, 
 }
 
 /// "busca: todos os 5 mods, mesma base" / "busca: 4 de 5 mods, qualquer base"
+#[allow(dead_code)]
 pub fn mod_search_label(used: usize, n: usize) -> String {
     let (need, scope) = (used / 10, used % 10);
     let what = if need >= n { format!("todos os {n} mods") } else { format!("{need} de {n} mods") };

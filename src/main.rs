@@ -1,6 +1,10 @@
-//! poe2-hover-price: passe o mouse no item, veja o preço. Sem apertar nada.
+//! poe2-hover-price: aponte para o item, aperte o atalho (Alt+F), veja o preço.
 //!
-//! Fluxo: mouse parado (dwell) -> captura a área em volta -> OCR do Windows ->
+//! Regra da GGG (https://www.pathofexile.com/developer/docs#policy): a tela só pode ser lida uma
+//! vez por tecla apertada. Por isso existe um único lugar que tira o print (`Shot::take`), chamado
+//! só no aperto do atalho. Nada de leitura por tempo, por movimento do mouse ou nova tentativa.
+//!
+//! Fluxo: atalho -> um print do monitor -> OCR do Windows em pedaços desse print ->
 //!   - item com preço por nome (currency, omen, único...) -> preço do poe.ninja
 //!   - item mágico/raro -> tier de cada mod -> busca no trade com os 3 melhores tiers
 
@@ -31,11 +35,10 @@ use overlay::{Line, Overlay, GOLD, GRAY, GREEN, WHITE};
 use prices::{PriceDb, PriceEntry};
 use serde_json::Value;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use trade::TradeOut;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -54,16 +57,40 @@ enum Detection {
     Gem(GemInfo),
 }
 
-struct ScanReq {
-    seq: u64,
-    rect: (i32, i32, i32, i32),
-    cursor: POINT,
+/// O print tirado no aperto do atalho (monitor inteiro). Toda a leitura sai dele.
+struct Shot {
+    px: Vec<u8>,
+    m: RECT,
 }
 
-struct ScanRes {
-    seq: u64,
-    det: Option<Detection>,
-    ms: u128,
+impl Shot {
+    /// Único ponto do overlay que olha a tela: um aperto do atalho = uma chamada.
+    fn take(p: POINT) -> Result<Self, String> {
+        let m = win::monitor_rect(p);
+        let px = win::capture(m.left, m.top, m.right - m.left, m.bottom - m.top)?;
+        Ok(Self { px, m })
+    }
+
+    /// Pedaço do print; `rect` em coordenadas da tela, dentro do monitor.
+    fn crop(&self, (x, y, w, h): (i32, i32, i32, i32)) -> Vec<u8> {
+        let mw = self.m.right - self.m.left;
+        let (x, y) = (x - self.m.left, y - self.m.top);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let start = ((row * mw + x) * 4) as usize;
+            out.extend_from_slice(&self.px[start..start + (w * 4) as usize]);
+        }
+        out
+    }
+}
+
+struct ScanReq {
+    shot: Shot,
+    cursor: POINT,
+    /// mouse em cima de um item da grade do ritual já lida: o tooltip cobre parte dela
+    skip_grid: bool,
+    /// idem para as essências do stash
+    skip_stash: bool,
 }
 
 struct TradeReq {
@@ -96,6 +123,7 @@ fn main() {
         Some("--ritual-file") => cli_ritual_file(&cfg, &args[1..]),
         Some("--essence-file") => cli_essence_file(&cfg, &args[1..]),
         Some("--stash-file") => cli_stash_file(&cfg, &args[1..]),
+        Some("--press-file") => cli_press_file(&cfg, &args[1..]),
         Some("--hud-gallery") => cli_hud_gallery(&cfg, &args[1..]),
         Some("--runeshapes") => {
             let db = load_db_blocking(&cfg);
@@ -212,8 +240,7 @@ fn load_mods() -> Option<Arc<ModIndex>> {
 
 // ---------------- leitura da tela ----------------
 
-fn scan_rect(cfg: &Config, p: POINT) -> (i32, i32, i32, i32) {
-    let m = win::monitor_rect(p);
+fn scan_rect(cfg: &Config, m: RECT, p: POINT) -> (i32, i32, i32, i32) {
     let (mw, mh) = (m.right - m.left, m.bottom - m.top);
     let w = cfg.capture_width.clamp(100, mw);
     let x = (p.x - w / 2).clamp(m.left, m.right - w);
@@ -306,21 +333,105 @@ fn choose(priced: Option<Found>, item: Option<ItemInfo>, gem: Option<GemInfo>) -
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan(
+/// O que foi achado num print, na ordem em que fica pronto.
+enum Scan {
+    /// a janela de favores do ritual está aberta?
+    Ritual(bool),
+    /// item sob o mouse
+    Item(Option<Detection>, u128),
+    /// grade do ritual: casas ocupadas e itens reconhecidos pelo ícone (com valor)
+    RitualItems(ritual::Grid, Vec<bool>, Vec<(ritual::Found, f64)>),
+    /// linhas da janela de runeshapes
+    Rows(Vec<runeshape::Row>),
+    /// essências reconhecidas no stash
+    Stash(Vec<stash::Mark>),
+    /// essências do monstro preso sob o mouse
+    Essences(Vec<essence::EssRow>),
+    Fail(String),
+    /// acabou esta leitura
+    Done,
+}
+
+/// Lê tudo o que interessa num print: o item sob o mouse e as janelas do jogo abertas.
+fn read_shot(
     cfg: &Config,
     engine: &ocr::Ocr,
     db: &PriceDb,
     mods: Option<&ModIndex>,
-    rect: (i32, i32, i32, i32),
-    cursor: POINT,
-) -> Result<Analysis, String> {
-    let (x, y, w, h) = rect;
-    let raw = win::capture(x, y, w, h)?;
-    analyze(cfg, engine, db, mods, raw, w, h, (cursor.x - x) as f32, (cursor.y - y) as f32)
+    icons: &icons::IconDb,
+    req: &ScanReq,
+    mut emit: impl FnMut(Scan),
+) {
+    let (shot, m) = (&req.shot, req.shot.m);
+    let screen_h = (m.bottom - m.top) as f32;
+    // o ritual vem antes do item: se a janela está aberta, o preço do item fica preso nela
+    let anchor = if cfg.ritual_pins {
+        let r = ritual::title_rect(m);
+        scan_ritual(engine, r, shot.crop(r))
+    } else {
+        None
+    };
+    emit(Scan::Ritual(anchor.is_some()));
+
+    // monstro preso: não há item sob o mouse, e o nome do monstro pode parecer um
+    if cfg.essence_prices && anchor.is_none() && !req.skip_grid {
+        let r = essence::panel_rect(m);
+        let img = shot.crop(r);
+        if essence::has_essence_color(&img, r.2 as usize, r.3 as usize) {
+            let rows = scan_essences(cfg, engine, db, r, img);
+            if !rows.is_empty() {
+                return emit(Scan::Essences(rows));
+            }
+        }
+    }
+
+    let t = Instant::now();
+    let r = scan_rect(cfg, m, req.cursor);
+    let (cx, cy) = ((req.cursor.x - r.0) as f32, (req.cursor.y - r.1) as f32);
+    match analyze(cfg, engine, db, mods, shot.crop(r), r.2, r.3, cx, cy) {
+        Ok(a) => {
+            if cfg.debug {
+                println!("--- OCR ({} linhas, {} ms)", a.lines.len(), t.elapsed().as_millis());
+                for l in &a.lines {
+                    println!("  [{:>4.0},{:>4.0}] {}", l.x, l.y, l.text);
+                }
+            }
+            emit(Scan::Item(a.det, t.elapsed().as_millis()));
+        }
+        Err(e) => return emit(Scan::Fail(e)),
+    }
+
+    // só uma janela dessas fica aberta por vez: achou uma, não procura as outras
+    if anchor.is_some() || req.skip_grid {
+        if let (Some(a), false) = (anchor, req.skip_grid) {
+            let r = ritual::grid_capture_rect(a, m);
+            if let Some((g, occ, items)) = read_ritual_grid(db, icons, &shot.crop(r), r, a, screen_h) {
+                emit(Scan::RitualItems(g, occ, items));
+            }
+        }
+        return;
+    }
+    if cfg.runeshape_auto {
+        let r = rows_rect(m);
+        let rows = scan_rows(cfg, engine, r, shot.crop(r));
+        if !rows.is_empty() {
+            return emit(Scan::Rows(rows));
+        }
+    }
+    if req.skip_stash {
+        return;
+    }
+    if cfg.stash_essences {
+        let r = stash::stash_rect(m);
+        let marks = stash::read(&shot.crop(r), r.2 as usize, r.3 as usize, r.0, r.1, screen_h, db, &icons.icons);
+        if !marks.is_empty() {
+            return emit(Scan::Stash(marks));
+        }
+    }
 }
 
-fn spawn_worker(scfg: SharedCfg, shared: SharedDb, mods: SharedMods, rx: Receiver<ScanReq>, tx: Sender<ScanRes>) {
+/// Lê os prints que o loop principal manda (um por aperto do atalho).
+fn spawn_worker(scfg: SharedCfg, shared: SharedDb, mods: SharedMods, icons: icons::SharedIcons, rx: Receiver<ScanReq>, tx: Sender<Scan>) {
     std::thread::spawn(move || {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -337,51 +448,33 @@ fn spawn_worker(scfg: SharedCfg, shared: SharedDb, mods: SharedMods, rx: Receive
                         Some(e)
                     }
                     Err(e) => {
-                        eprintln!("[ocr] {e}");
+                        let _ = tx.send(Scan::Fail(e.to_string()));
                         None
                     }
                 };
             }
-            let t = Instant::now();
-            let db = shared.read().unwrap().clone();
-            let md = mods.read().unwrap().clone();
-            let det = match engine.as_ref().map(|e| scan(&cfg, e, &db, md.as_deref(), req.rect, req.cursor)) {
-                Some(Ok(a)) => {
-                    if cfg.debug {
-                        println!("--- OCR ({} linhas, {} ms)", a.lines.len(), t.elapsed().as_millis());
-                        for l in &a.lines {
-                            println!("  [{:>4.0},{:>4.0}] {}", l.x, l.y, l.text);
-                        }
-                    }
-                    a.det
-                }
-                Some(Err(e)) => {
-                    eprintln!("[scan] {e}");
-                    None
-                }
-                None => None,
-            };
-            let _ = tx.send(ScanRes { seq: req.seq, det, ms: t.elapsed().as_millis() });
+            if let Some(e) = &engine {
+                let db = shared.read().unwrap().clone();
+                let md = mods.read().unwrap().clone();
+                let ic = icons.read().unwrap().clone();
+                read_shot(&cfg, e, &db, md.as_deref(), &ic, &req, |s| {
+                    let _ = tx.send(s);
+                });
+            }
+            let _ = tx.send(Scan::Done);
         }
     });
 }
 
 /// Parte da tela onde o jogo abre a janela "Runeshape Combinations" (lado esquerdo).
-fn rows_rect(m: windows::Win32::Foundation::RECT) -> (i32, i32, i32, i32) {
+fn rows_rect(m: RECT) -> (i32, i32, i32, i32) {
     let (mw, mh) = (m.right - m.left, m.bottom - m.top);
     (m.left, m.top + mh * 6 / 100, mw * 31 / 100, mh * 84 / 100)
 }
 
 /// Lê a janela de runeshapes do jogo e devolve as linhas achadas (posições na tela).
-fn scan_rows(cfg: &Config, engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Vec<runeshape::Row> {
+fn scan_rows(cfg: &Config, engine: &ocr::Ocr, rect: (i32, i32, i32, i32), mut img: Vec<u8>) -> Vec<runeshape::Row> {
     let (x, y, w, h) = rect;
-    let mut img = match raw {
-        Some(r) => r,
-        None => match win::capture(x, y, w, h) {
-            Ok(i) => i,
-            Err(_) => return Vec::new(),
-        },
-    };
     if cfg.ocr_preprocess {
         ocr::preprocess(&mut img);
     }
@@ -394,31 +487,9 @@ fn scan_rows(cfg: &Config, engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: O
     rows
 }
 
-/// Enquanto o jogo está em foco, procura a janela de runeshapes ~1× por segundo.
-/// Resultado da leitura periódica das janelas do jogo.
-enum Scan {
-    /// linhas da janela de runeshapes (vazio = fechada)
-    Rows(Vec<runeshape::Row>),
-    /// a janela de favores do ritual está aberta?
-    Ritual(bool),
-    /// grade do ritual lida: casas ocupadas e itens reconhecidos pelo ícone (com valor)
-    RitualItems(ritual::Grid, Vec<bool>, Vec<(ritual::Found, f64)>),
-    /// essências do monstro preso sob o mouse (vazio = sem painel)
-    Essences(Vec<essence::EssRow>),
-    /// essências reconhecidas no stash (vazio = nenhuma)
-    Stash(Vec<stash::Mark>),
-}
-
 /// Lê o painel do monstro no topo da tela e devolve as essências (posições na tela).
-fn scan_essences(cfg: &Config, engine: &ocr::Ocr, db: &PriceDb, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Vec<essence::EssRow> {
+fn scan_essences(cfg: &Config, engine: &ocr::Ocr, db: &PriceDb, rect: (i32, i32, i32, i32), mut img: Vec<u8>) -> Vec<essence::EssRow> {
     let (x, y, w, h) = rect;
-    let mut img = match raw {
-        Some(r) => r,
-        None => match win::capture(x, y, w, h) {
-            Ok(i) => i,
-            Err(_) => return Vec::new(),
-        },
-    };
     if cfg.ocr_preprocess {
         ocr::preprocess(&mut img);
     }
@@ -429,62 +500,6 @@ fn scan_essences(cfg: &Config, engine: &ocr::Ocr, db: &PriceDb, rect: (i32, i32,
         r.right += x as f32;
     }
     rows
-}
-
-/// Leitor só do painel do monstro preso, ~6x por segundo: o painel só aparece enquanto o mouse
-/// está no monstro, então precisa ser rápido. Só faz OCR quando há texto azul de essência na faixa.
-fn spawn_essence_scanner(scfg: SharedCfg, shared: SharedDb, active: Arc<AtomicBool>, tx: Sender<Scan>) {
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
-        let mut engine: Option<(String, ocr::Ocr)> = None;
-        let mut shown = false;
-        let mut misses = 0;
-        loop {
-            std::thread::sleep(Duration::from_millis(150));
-            let cfg = scfg.read().unwrap().clone();
-            if !active.load(Ordering::Relaxed) || !cfg.essence_prices {
-                if shown {
-                    shown = false;
-                    let _ = tx.send(Scan::Essences(Vec::new()));
-                }
-                continue;
-            }
-            if engine.as_ref().map_or(true, |(l, _)| *l != cfg.ocr_language) {
-                engine = ocr::Ocr::new(&cfg.ocr_language).ok().map(|e| (cfg.ocr_language.clone(), e));
-            }
-            let Some((_, e)) = &engine else { continue };
-            let mut p = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut p);
-            }
-            let rect = essence::panel_rect(win::monitor_rect(p));
-            let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) else { continue };
-            let rows = if essence::has_essence_color(&img, rect.2 as usize, rect.3 as usize) {
-                let db = shared.read().unwrap().clone();
-                scan_essences(&cfg, e, &db, rect, Some(img))
-            } else {
-                Vec::new()
-            };
-            if rows.is_empty() {
-                // uma leitura falha não apaga o preço; duas seguidas (~0,3 s) sim
-                misses += 1;
-                if shown && misses >= 2 {
-                    shown = false;
-                    if tx.send(Scan::Essences(Vec::new())).is_err() {
-                        return;
-                    }
-                }
-                continue;
-            }
-            misses = 0;
-            shown = true;
-            if tx.send(Scan::Essences(rows)).is_err() {
-                return;
-            }
-        }
-    });
 }
 
 /// Preço ao lado de cada essência (depois do ícone) e o total quando há mais de uma.
@@ -525,12 +540,8 @@ fn essence_lines(cfg: &Config, db: &PriceDb, rows: &[essence::EssRow]) -> (Vec<L
 
 /// A janela "Favours" do ritual está na tela?
 /// Procura o título da janela de favores; devolve onde ele está na tela.
-fn scan_ritual(engine: &ocr::Ocr, rect: (i32, i32, i32, i32), raw: Option<Vec<u8>>) -> Option<(f32, f32, bool)> {
+fn scan_ritual(engine: &ocr::Ocr, rect: (i32, i32, i32, i32), img: Vec<u8>) -> Option<(f32, f32, bool)> {
     let (x, y, w, h) = rect;
-    let img = match raw {
-        Some(r) => r,
-        None => win::capture(x, y, w, h).ok()?,
-    };
     let lines = engine.recognize(&img, w, h).ok()?;
     ritual::anchor(&lines, x as f32, y as f32)
 }
@@ -555,110 +566,6 @@ fn read_ritual_grid(
         })
         .collect();
     Some((g, occ, found))
-}
-
-fn spawn_rows_scanner(scfg: SharedCfg, shared: SharedDb, icons: icons::SharedIcons, active: Arc<AtomicBool>, tx: Sender<Scan>) {
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
-        let mut engine: Option<(String, ocr::Ocr)> = None;
-        let mut found = false;
-        // última grade lida (para não ler com o tooltip de um item cobrindo a grade)
-        let mut last_grid: Option<(ritual::Grid, Vec<bool>)> = None;
-        // últimas essências do stash (o tooltip de uma cobre as vizinhas: não relê com o mouse em cima)
-        let mut last_marks: Vec<stash::Mark> = Vec::new();
-        loop {
-            std::thread::sleep(Duration::from_millis(if found { 700 } else { 1100 }));
-            let cfg = scfg.read().unwrap().clone();
-            if !active.load(Ordering::Relaxed) || (!cfg.runeshape_auto && !cfg.ritual_pins && !cfg.stash_essences) {
-                if found {
-                    found = false;
-                    let _ = tx.send(Scan::Rows(Vec::new()));
-                    let _ = tx.send(Scan::Ritual(false));
-                    let _ = tx.send(Scan::Stash(Vec::new()));
-                    last_marks.clear();
-                }
-                continue;
-            }
-            if engine.as_ref().map_or(true, |(l, _)| *l != cfg.ocr_language) {
-                engine = ocr::Ocr::new(&cfg.ocr_language).ok().map(|e| (cfg.ocr_language.clone(), e));
-            }
-            let Some((_, e)) = &engine else { continue };
-            let mut p = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut p);
-            }
-            let m = win::monitor_rect(p);
-            found = false;
-            if cfg.runeshape_auto {
-                let rows = scan_rows(&cfg, e, rows_rect(m), None);
-                found |= !rows.is_empty();
-                if tx.send(Scan::Rows(rows)).is_err() {
-                    return;
-                }
-            }
-            if cfg.ritual_pins {
-                let anchor = scan_ritual(e, ritual::title_rect(m), None);
-                found |= anchor.is_some();
-                if tx.send(Scan::Ritual(anchor.is_some())).is_err() {
-                    return;
-                }
-                // mouse em cima de um item da grade: o tooltip cobre parte dela, espera sair
-                let hovering = last_grid
-                    .as_ref()
-                    .is_some_and(|(g, occ)| g.cell_at(p.x, p.y).is_some_and(|(c, r)| occ[r * ritual::COLS + c]));
-                if let (Some(a), false) = (anchor, hovering) {
-                    let rect = ritual::grid_capture_rect(a, m);
-                    if let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) {
-                        let db = shared.read().unwrap().clone();
-                        let ic = icons.read().unwrap().clone();
-                        let t = Instant::now();
-                        if let Some((g, occ, items)) = read_ritual_grid(&db, &ic, &img, rect, a, (m.bottom - m.top) as f32) {
-                            if cfg.debug {
-                                println!("[ritual] grade lida em {} ms: {} itens reconhecidos", t.elapsed().as_millis(), items.len());
-                            }
-                            last_grid = Some((g, occ.clone()));
-                            if tx.send(Scan::RitualItems(g, occ, items)).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                } else if anchor.is_none() {
-                    last_grid = None;
-                }
-                if anchor.is_some() {
-                    // janela do ritual aberta: o stash não está
-                    if !last_marks.is_empty() {
-                        last_marks.clear();
-                        let _ = tx.send(Scan::Stash(Vec::new()));
-                    }
-                    continue;
-                }
-            }
-            if cfg.stash_essences {
-                let over = last_marks.iter().any(|mk| {
-                    let s = mk.slot;
-                    p.x >= s.x && p.x < s.x + s.w && p.y >= s.y && p.y < s.y + s.h
-                });
-                if !over {
-                    let rect = stash::stash_rect(m);
-                    if let Ok(img) = win::capture(rect.0, rect.1, rect.2, rect.3) {
-                        let db = shared.read().unwrap().clone();
-                        let ic = icons.read().unwrap().clone();
-                        let marks = stash::read(&img, rect.2 as usize, rect.3 as usize, rect.0, rect.1, (m.bottom - m.top) as f32, &db, &ic.icons);
-                        found |= !marks.is_empty();
-                        last_marks = marks.clone();
-                        if tx.send(Scan::Stash(marks)).is_err() {
-                            return;
-                        }
-                    }
-                } else {
-                    found = true;
-                }
-            }
-        }
-    });
 }
 
 /// Preço ao lado de cada linha, alinhado com ela. Devolve (linhas, x, y) para o overlay.
@@ -721,13 +628,13 @@ fn pin_lines(cfg: &Config, db: &PriceDb, pins: &ritual::Pins) -> Vec<(i32, i32, 
 }
 
 /// Uma busca de gema de runeshape a cada tanto, em segundo plano: ~15 de 30 buscas a cada
-/// 5 min ficam livres para os itens em que você passa o mouse.
+/// 5 min ficam livres para os itens que você consulta.
 const RUNESHAPE_EVERY: Duration = Duration::from_secs(20);
 
 fn spawn_trade(scfg: SharedCfg, shared: SharedDb, rs: SharedRs, rx: Receiver<TradeReq>, tx: Sender<TradeRes>) {
     std::thread::spawn(move || {
         let mut t = trade::Trade::new(scfg.read().unwrap().trade_cache_minutes);
-        // começa depois de uns segundos, para não competir com o primeiro hover
+        // começa depois de uns segundos, para não competir com a primeira consulta
         let mut bg_after = Instant::now() + Duration::from_secs(10);
         loop {
             let mut req = match rx.recv_timeout(Duration::from_millis(500)) {
@@ -876,7 +783,7 @@ fn gem_lines(cfg: &Config, db: &PriceDb, g: &GemInfo, trade: Option<&TradeOut>, 
     let head = match trade {
         Some(t) => trade_head(db, mode, t),
         None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
-        None => wait_head(cfg, wait),
+        None => wait_head(wait),
     };
     let mut desc = g.name.clone();
     if g.level > 0 {
@@ -932,10 +839,9 @@ impl Target {
     }
 }
 
-fn wait_head(cfg: &Config, wait: Wait) -> Line {
+fn wait_head(wait: Wait) -> Line {
     match wait {
         Wait::Searching => Line::big("buscando…", GRAY),
-        Wait::Hotkey => Line::big(format!("{}  buscar preço", cfg.hotkey_trade), GOLD),
         Wait::Idle => Line::big("…", GRAY),
     }
 }
@@ -989,7 +895,7 @@ fn item_lines(
     let head = match trade {
         Some(t) => trade_head(db, mode, t),
         None if !cfg.trade_enabled => Line::big("trade desligado", GRAY),
-        None => wait_head(cfg, wait),
+        None => wait_head(wait),
     };
     let mut lines = vec![head];
     let mut info = if cfg.hud_details { format!("{} {}", it.rarity.label(), it.base) } else { it.base.clone() };
@@ -1058,7 +964,7 @@ fn panel_lines(cfg: &Config, db: &PriceDb, hist: &[Seen], paused: bool) -> Vec<L
     let mode = cfg.display_currency.as_str();
     let mut lines = vec![Line::small(if paused { "Histórico · pausado" } else { "Histórico" }, GRAY)];
     if v.is_empty() {
-        lines.push(Line::small("passe o mouse nos itens", GRAY));
+        lines.push(Line::small(format!("aponte para um item e aperte {}", cfg.hotkey_trade), GRAY));
     }
     for s in v.into_iter().take(cfg.panel_max_items) {
         let total = s.entry.min * s.stack as f64;
@@ -1116,8 +1022,6 @@ impl Key {
 enum Wait {
     /// buscando agora
     Searching,
-    /// esperando o atalho
-    Hotkey,
     Idle,
 }
 
@@ -1134,8 +1038,6 @@ struct ShownItem {
     queries: Vec<(usize, Value)>,
     next_try: Instant,
     in_flight: bool,
-    /// a busca foi pedida (atalho), ou não precisa de atalho
-    armed: bool,
 }
 
 /// Texto do botão/menu de atualizar (None = nada a atualizar ou já atualizando).
@@ -1183,7 +1085,7 @@ struct Hotkeys {
     panel: Option<Key>,
     clear: Option<Key>,
     runes: Option<Key>,
-    trade: Option<Key>,
+    read: Option<Key>,
 }
 
 impl Hotkeys {
@@ -1193,7 +1095,8 @@ impl Hotkeys {
             panel: Key::new(&cfg.hotkey_panel),
             clear: Key::new(&cfg.hotkey_clear),
             runes: Key::new(&cfg.hotkey_runeshape),
-            trade: Key::new(&cfg.hotkey_trade),
+            // sem este atalho o overlay não faz nada: atalho inválido volta para o padrão
+            read: Key::new(&cfg.hotkey_trade).or_else(|| Key::new(&Config::default().hotkey_trade)),
         }
     }
 }
@@ -1236,7 +1139,7 @@ fn run(mut cfg: Config) {
         return;
     }
     detach_console();
-    println!("poe2-hover-price — passe o mouse num item no jogo (modo janela/sem bordas).");
+    println!("poe2-hover-price — aponte para um item no jogo e aperte {} (modo janela/sem bordas).", cfg.hotkey_trade);
     println!(
         "{} liga/desliga · {} histórico · {} limpa histórico · {} runeshapes · ícone na bandeja: configurações e Sair",
         cfg.hotkey_toggle, cfg.hotkey_panel, cfg.hotkey_clear, cfg.hotkey_runeshape
@@ -1261,28 +1164,25 @@ fn run(mut cfg: Config) {
     }
 
     let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
-    let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
-    spawn_worker(scfg.clone(), shared.clone(), mods.clone(), req_rx, res_tx);
+    let (res_tx, res_rx) = mpsc::channel::<Scan>();
+    let icon_db: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
+    icons::spawn_builder(shared.clone(), icon_db.clone());
+    spawn_worker(scfg.clone(), shared.clone(), mods.clone(), icon_db, req_rx, res_tx);
     let (trade_tx, trade_rx) = mpsc::channel::<TradeReq>();
     let (tres_tx, tres_rx) = mpsc::channel::<TradeRes>();
     let rs: SharedRs = Arc::new(RwLock::new(runeshape::GemPrices::load()));
     spawn_trade(scfg.clone(), shared.clone(), rs.clone(), trade_rx, tres_tx);
-    let rows_active = Arc::new(AtomicBool::new(false));
-    let (rows_tx, rows_rx) = mpsc::channel::<Scan>();
     // ritual: preços presos nos itens da janela de favores
     let mut ritual_open = false;
     let mut ritual_missing = 0u32;
     let mut pins = ritual::Pins::default();
     let mut pins_dirty = false;
-    let icon_db: icons::SharedIcons = Arc::new(RwLock::new(Arc::new(icons::IconDb::load())));
-    icons::spawn_builder(shared.clone(), icon_db.clone());
-    spawn_essence_scanner(scfg.clone(), shared.clone(), rows_active.clone(), rows_tx.clone());
-    spawn_rows_scanner(scfg.clone(), shared.clone(), icon_db.clone(), rows_active.clone(), rows_tx);
+    // última grade lida, para saber se o mouse está em cima de um item dela
+    let mut last_grid: Option<(ritual::Grid, Vec<bool>)> = None;
     let mut rows: Vec<runeshape::Row> = Vec::new();
     let mut essences: Vec<essence::EssRow> = Vec::new();
     let mut stash_marks: Vec<stash::Mark> = Vec::new();
     let mut stash_dirty = false;
-    let mut rows_missing = 0u32;
     let mut rows_drawn = Instant::now();
 
     // atualização automática (GitHub Releases)
@@ -1315,8 +1215,9 @@ fn run(mut cfg: Config) {
     };
 
     let mut keys = Hotkeys::new(&cfg);
-    let mut dwell = Duration::from_millis(cfg.dwell_ms);
-    let mut trade_dwell = Duration::from_millis(cfg.trade_dwell_ms);
+    // fechar a janela do jogo ou andar: os preços presos na tela somem (sem reler a tela)
+    let mut dismiss = [0x1B, 0x20, 0x57, 0x41, 0x53, 0x44] // Esc, Espaço, W A S D
+        .map(|vk| Key { vk, ctrl: false, alt: false, shift: false, down: false });
     let mut paused = false;
     let mut history: Vec<Seen> = Vec::new();
     let mut panel_dirty = true;
@@ -1330,19 +1231,21 @@ fn run(mut cfg: Config) {
     }
     let mut runes_drawn: Option<Instant> = None;
 
-    let mut last_pos = POINT::default();
-    let mut last_move = Instant::now();
-    let mut seq: u64 = 0;
-    let mut scanned_seq: u64 = u64::MAX;
+    // leitura em andamento (o print já foi tirado) e se ela achou alguma coisa
     let mut in_flight = false;
-    let mut retry_at: Option<Instant> = None;
-    let mut tries: u8 = 0;
+    let mut found_any = false;
+    let mut skip_grid = false;
+    /// quanto tempo os preços presos na tela ficam, se nada os fechar antes
+    const LISTS_FOR: Duration = Duration::from_secs(120);
+    let mut read_at = Instant::now();
+    // onde o mouse estava no aperto do atalho
     let mut anchor = POINT::default();
+    // o rótulo é um aviso ("lendo…"), não um preço; e quando ele some
+    let mut note = false;
+    let mut note_until: Option<Instant> = None;
     let mut focus_ok = false;
     let mut focus_checked = Instant::now() - Duration::from_secs(1);
     let mut shown: Option<ShownItem> = None;
-    // atalho do trade apertado antes de o item ser lido: vale para a próxima leitura
-    let mut arm_until: Option<Instant> = None;
 
     loop {
         Overlay::pump();
@@ -1351,21 +1254,55 @@ fn run(mut cfg: Config) {
         let mut toggle_panel = keys.panel.as_mut().is_some_and(Key::pressed);
         let mut clear = keys.clear.as_mut().is_some_and(Key::pressed);
         let mut toggle_runes = keys.runes.as_mut().is_some_and(Key::pressed);
-        if keys.trade.as_mut().is_some_and(Key::pressed) && !paused {
-            match shown.as_mut() {
-                // item já na tela esperando o atalho: busca agora
-                Some(s) if ov.label_visible && !s.queries.is_empty() && s.trade.is_none() => {
-                    if !s.armed {
-                        s.armed = true;
-                        s.next_try = Instant::now();
-                        let lines = s.item.lines(&cfg, &shared.read().unwrap(), None, s.used, Wait::Searching);
-                        ov.show_label(lines, anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
+        let read = keys.read.as_mut().is_some_and(Key::pressed);
+        let mut drop_lists = dismiss.iter_mut().fold(false, |hit, k| k.pressed() | hit) || read_at.elapsed() > LISTS_FOR;
+        let mut pos = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pos);
+        }
+
+        // Um aperto do atalho = um print. É o único lugar do loop que lê a tela.
+        if read && !paused && !in_flight && (!cfg.require_game_focus || win::game_focused()) {
+            focus_ok = true;
+            focus_checked = Instant::now();
+            anchor = pos;
+            note = true;
+            note_until = None;
+            drop_lists = false;
+            read_at = Instant::now();
+            let say = |ov: &mut Overlay, t: &str| {
+                ov.show_label(vec![Line::small(t, GRAY)], pos.x + cfg.label_offset_x, pos.y + cfg.label_offset_y);
+            };
+            if shared.read().unwrap().items.is_empty() {
+                say(&mut ov, "baixando os preços, tente daqui a pouco");
+                note_until = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                match Shot::take(pos) {
+                    Ok(shot) => {
+                        skip_grid = ritual_open
+                            && last_grid
+                                .as_ref()
+                                .is_some_and(|(g, occ)| g.cell_at(pos.x, pos.y).is_some_and(|(c, r)| occ[r * ritual::COLS + c]));
+                        let skip_stash = stash_marks.iter().any(|mk| {
+                            let s = mk.slot;
+                            pos.x >= s.x && pos.x < s.x + s.w && pos.y >= s.y && pos.y < s.y + s.h
+                        });
+                        rows.clear();
+                        essences.clear();
+                        if !skip_stash {
+                            stash_marks.clear();
+                        }
+                        if req_tx.send(ScanReq { shot, cursor: pos, skip_grid, skip_stash }).is_ok() {
+                            in_flight = true;
+                            found_any = false;
+                            say(&mut ov, "lendo…");
+                        }
                     }
-                }
-                // ainda lendo (ou nada na tela): a busca sai quando o item for reconhecido
-                _ => {
-                    arm_until = Some(Instant::now() + Duration::from_secs(3));
-                    last_move = Instant::now() - dwell;
+                    Err(e) => {
+                        eprintln!("[leitura] {e}");
+                        say(&mut ov, "não consegui ler a tela");
+                        note_until = Some(Instant::now() + Duration::from_secs(2));
+                    }
                 }
             }
         }
@@ -1388,8 +1325,6 @@ fn run(mut cfg: Config) {
                     cfg = new;
                     *scfg.write().unwrap() = cfg.clone();
                     keys = Hotkeys::new(&cfg);
-                    dwell = Duration::from_millis(cfg.dwell_ms);
-                    trade_dwell = Duration::from_millis(cfg.trade_dwell_ms);
                     if league_changed {
                         let _ = wake_tx.send(());
                     }
@@ -1399,7 +1334,6 @@ fn run(mut cfg: Config) {
                     runes_drawn = None;
                     ov.hide_label();
                     shown = None;
-                    scanned_seq = u64::MAX;
                     panel_dirty = true;
                     menu_state = None;
                     println!("[config] nova configuração aplicada");
@@ -1545,80 +1479,190 @@ fn run(mut cfg: Config) {
         if focus_checked.elapsed() > Duration::from_millis(250) {
             focus_ok = !cfg.require_game_focus || win::game_focused();
             focus_checked = Instant::now();
-            rows_active.store(focus_ok && !paused, Ordering::Relaxed);
         }
 
-        // Janela de runeshapes do jogo: preço ao lado de cada linha
+        // Preços presos na tela: somem quando a janela do jogo fecha
+        if paused || !focus_ok || drop_lists {
+            rows.clear();
+            essences.clear();
+            stash_marks.clear();
+            ritual_open = false;
+            last_grid = None;
+            pins.clear();
+        }
+        // o painel do monstro só existe com o mouse nele
+        if dist(pos, anchor) > cfg.hide_distance * 4 {
+            essences.clear();
+        }
+        if ov.label_visible && (dist(pos, anchor) > cfg.hide_distance || drop_lists) {
+            ov.hide_label();
+        }
+        if paused || !focus_ok || note_until.is_some_and(|t| Instant::now() >= t) {
+            ov.hide_label();
+            note_until = None;
+        }
+        if !ov.label_visible && shown.as_ref().is_some_and(|s| !s.in_flight) {
+            shown = None;
+        }
+
+        // Resultados da leitura
         let mut rows_changed = false;
         let mut essences_changed = false;
-        while let Ok(msg) = rows_rx.try_recv() {
-            let found = match msg {
-                Scan::Rows(r) => r,
-                Scan::Stash(mk) => {
-                    if mk.len() != stash_marks.len() || mk.iter().zip(&stash_marks).any(|(a, b)| a.slot != b.slot || a.name != b.name) {
-                        stash_dirty = true;
+        while let Ok(res) = res_rx.try_recv() {
+            let det = match res {
+                Scan::Done => {
+                    in_flight = false;
+                    if note && ov.label_visible {
+                        if found_any {
+                            ov.hide_label();
+                        } else {
+                            let line = Line::small("nada para precificar aqui", GRAY);
+                            ov.show_label(vec![line], anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
+                            note_until = Some(Instant::now() + Duration::from_millis(1500));
+                        }
                     }
+                    continue;
+                }
+                Scan::Fail(e) => {
+                    eprintln!("[leitura] {e}");
+                    continue;
+                }
+                // pausou ou saiu do jogo no meio da leitura
+                _ if paused || !focus_ok => continue,
+                Scan::Rows(r) => {
+                    found_any = true;
+                    rows = r;
+                    rows_changed = true;
+                    let gems: Vec<String> = rows.iter().filter(|r| r.recipe.needs_trade()).map(|r| r.recipe.key()).collect();
+                    rs.write().unwrap().wanted = gems;
+                    continue;
+                }
+                Scan::Stash(mk) => {
+                    found_any = true;
                     stash_marks = mk;
+                    stash_dirty = true;
                     continue;
                 }
                 Scan::Essences(e) => {
-                    // redesenha só se mudou (lê ~6x por segundo; redesenhar sempre pisca)
-                    let same = e.len() == essences.len()
-                        && e.iter().zip(&essences).all(|(a, b)| a.name == b.name && (a.y - b.y).abs() < 4.0 && (a.right - b.right).abs() < 4.0);
-                    if !same {
-                        essences_changed = true;
-                    }
+                    found_any = true;
                     essences = e;
+                    essences_changed = true;
                     continue;
                 }
                 Scan::RitualItems(g, occ, items) => {
-                    if ritual_open {
-                        pins.set_auto(&g, &occ, items);
-                        pins_dirty = true;
+                    if cfg.debug {
+                        println!("[ritual] {} itens reconhecidos", items.len());
+                    }
+                    pins.set_auto(&g, &occ, items);
+                    pins_dirty = true;
+                    last_grid = Some((g, occ));
+                    continue;
+                }
+                Scan::Ritual(true) => {
+                    found_any = true;
+                    ritual_open = true;
+                    ritual_missing = 0;
+                    continue;
+                }
+                Scan::Ritual(false) => {
+                    // com o mouse num item da grade o tooltip pode cobrir o título: tolera 2 faltas
+                    ritual_missing += 1;
+                    if ritual_open && (!skip_grid || ritual_missing > 2) {
+                        ritual_open = false;
+                        last_grid = None;
+                        pins.clear();
                     }
                     continue;
                 }
-                Scan::Ritual(open) => {
-                    if open {
-                        ritual_missing = 0;
-                        if !ritual_open {
-                            ritual_open = true;
-                            println!("[ritual] janela de favores aberta");
-                        }
-                    } else if ritual_open {
-                        // o tooltip do item pode cobrir o título: só fecha depois de algumas faltas
-                        ritual_missing += 1;
-                        if ritual_missing >= 4 {
-                            ritual_open = false;
-                            pins.clear();
-                            pins_dirty = true;
-                            println!("[ritual] janela de favores fechada");
-                        }
+                Scan::Item(None, ms) => {
+                    if cfg.debug {
+                        println!("[nada] ({ms} ms)");
                     }
                     continue;
+                }
+                Scan::Item(Some(d), ms) => {
+                    if cfg.debug {
+                        println!("[item] lido em {ms} ms");
+                    }
+                    d
                 }
             };
-            if found.is_empty() {
-                // o tooltip do mouse pode cobrir a janela por um instante: só some na 2ª falta
-                rows_missing += 1;
-                if rows_missing >= 2 && !rows.is_empty() {
-                    rows.clear();
-                    rows_changed = true;
+            found_any = true;
+            note = false;
+            let near = dist(pos, anchor) <= cfg.hide_distance;
+            let db = shared.read().unwrap().clone();
+            let label_at = (anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
+            let mut target: Option<(Target, Vec<(usize, Value)>)> = None;
+            match det {
+                Detection::Priced(f) => {
+                    if cfg.debug {
+                        println!("[achou] '{}' -> {}", f.ocr_text, f.entry.name);
+                    }
+                    shown = None;
+                    if near {
+                        ov.show_label(label_lines(&cfg, &db, &f), label_at.0, label_at.1);
+                    }
+                    if ritual_open {
+                        pins.add(&f.entry.name, f.entry.min * f.stack.unwrap_or(1) as f64, anchor.x, anchor.y, cell_size(anchor));
+                        pins_dirty = true;
+                    }
+                    remember(&mut history, f.entry, f.stack.unwrap_or(1));
+                    panel_dirty = true;
                 }
-            } else {
-                rows_missing = 0;
-                rows = found;
-                rows_changed = true;
-                let gems: Vec<String> = rows.iter().filter(|r| r.recipe.needs_trade()).map(|r| r.recipe.key()).collect();
-                rs.write().unwrap().wanted = gems;
+                Detection::Item(it) => {
+                    if cfg.debug {
+                        println!("[item] {} {} · {} mods", it.rarity.label(), it.base, it.mods.len());
+                        for m in &it.mods {
+                            println!("    T{}/{} {}{}", m.tier, m.ntiers, m.text, if m.approx { " ~" } else { "" });
+                        }
+                    }
+                    let queries = if !cfg.trade_enabled || it.rarity == Rarity::Unique {
+                        Vec::new()
+                    } else if uses_base_search(&it) {
+                        trade::build_base_queries(&it, &cfg.trade_status)
+                    } else {
+                        trade::build_queries(&it, cfg.trade_margin, &cfg.trade_status)
+                    };
+                    // único não identificado: faixa de preço dos únicos dessa base (poe.ninja)
+                    if it.rarity == Rarity::Unique {
+                        if let Some(&(_, low)) = db.uniques_by_base.get(&prices::normalize(&it.base)).and_then(|v| v.last()) {
+                            let name = format!("Único não id. {}", it.base);
+                            if ritual_open {
+                                pins.add(&name, low, anchor.x, anchor.y, cell_size(anchor));
+                                pins_dirty = true;
+                            }
+                            remember(
+                                &mut history,
+                                PriceEntry { name, category: "unid".into(), min: low, max: low, listings: None },
+                                1,
+                            );
+                            panel_dirty = true;
+                        }
+                    }
+                    target = Some((Target::Item(it), queries));
+                }
+                Detection::Gem(g) => {
+                    if cfg.debug {
+                        println!("[gema] {} nível {} qualidade {} corrompida {}", g.name, g.level, g.quality, g.corrupted);
+                    }
+                    let queries =
+                        if cfg.trade_enabled { trade::build_gem_queries(&g, &cfg.trade_status) } else { Vec::new() };
+                    target = Some((Target::Gem(g), queries));
+                }
+            }
+            if let Some((t, queries)) = target.filter(|_| near) {
+                let key = queries.first().map(|(_, q)| q.to_string());
+                // mesmo item de antes: aproveita o preço ou a busca em andamento
+                let prev = shown.as_ref().filter(|s| s.key.is_some() && s.key == key);
+                let keep = prev.and_then(|s| s.trade.clone()).filter(|t| matches!(t, TradeOut::Prices { .. }));
+                let used = prev.map_or(0, |s| s.used);
+                let busy = prev.is_some_and(|s| s.in_flight);
+                let wait = if queries.is_empty() || keep.is_some() { Wait::Idle } else { Wait::Searching };
+                ov.show_label(t.lines(&cfg, &db, keep.as_ref(), used, wait), label_at.0, label_at.1);
+                shown = Some(ShownItem { item: t, key, queries, used, trade: keep, next_try: Instant::now(), in_flight: busy });
             }
         }
-        if paused || !focus_ok {
-            if !rows.is_empty() {
-                rows.clear();
-                rows_changed = true;
-            }
-        }
+
         if !ritual_open || paused || !focus_ok || pins.items.is_empty() {
             ov.hide_pins();
         } else if pins_dirty || !ov.pins_visible {
@@ -1634,7 +1678,7 @@ fn run(mut cfg: Config) {
                 .iter()
                 .map(|m| {
                     let s = m.slot;
-                    let rect = windows::Win32::Foundation::RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h };
+                    let rect = RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h };
                     (rect, m.advice.map(advice_color), mark_line(&cfg, &db, m))
                 })
                 .collect();
@@ -1657,139 +1701,9 @@ fn run(mut cfg: Config) {
             rows_drawn = Instant::now();
         }
 
-        let mut pos = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pos);
-        }
-        if dist(pos, last_pos) > 3 {
-            last_pos = pos;
-            last_move = Instant::now();
-            seq += 1;
-            retry_at = None;
-            tries = 0;
-        }
-        if ov.label_visible && dist(pos, anchor) > cfg.hide_distance {
-            ov.hide_label();
-        }
-        if paused || !focus_ok {
-            ov.hide_label();
-        }
-        if !ov.label_visible && shown.as_ref().is_some_and(|s| !s.in_flight) {
-            shown = None;
-        }
-
-        // Resultados do OCR
-        while let Ok(res) = res_rx.try_recv() {
-            in_flight = false;
-            if res.seq != seq || paused || !focus_ok {
-                continue; // mouse já saiu dali
-            }
-            let db = shared.read().unwrap().clone();
-            let label_at = (pos.x + cfg.label_offset_x, pos.y + cfg.label_offset_y);
-            let mut target: Option<(Target, Vec<(usize, Value)>)> = None;
-            match res.det {
-                Some(Detection::Priced(f)) => {
-                    if cfg.debug {
-                        println!("[achou] '{}' -> {} ({} ms)", f.ocr_text, f.entry.name, res.ms);
-                    }
-                    anchor = pos;
-                    shown = None;
-                    ov.show_label(label_lines(&cfg, &db, &f), label_at.0, label_at.1);
-                    if ritual_open {
-                        pins.add(&f.entry.name, f.entry.min * f.stack.unwrap_or(1) as f64, pos.x, pos.y, cell_size(pos));
-                        pins_dirty = true;
-                    }
-                    remember(&mut history, f.entry, f.stack.unwrap_or(1));
-                    panel_dirty = true;
-                }
-                Some(Detection::Item(it)) => {
-                    if cfg.debug {
-                        println!("[item] {} {} · {} mods ({} ms)", it.rarity.label(), it.base, it.mods.len(), res.ms);
-                        for m in &it.mods {
-                            println!("    T{}/{} {}{}", m.tier, m.ntiers, m.text, if m.approx { " ~" } else { "" });
-                        }
-                    }
-                    let queries = if !cfg.trade_enabled || it.rarity == Rarity::Unique {
-                        Vec::new()
-                    } else if uses_base_search(&it) {
-                        trade::build_base_queries(&it, &cfg.trade_status)
-                    } else {
-                        trade::build_queries(&it, cfg.trade_margin, &cfg.trade_status)
-                    };
-                    // único não identificado: faixa de preço dos únicos dessa base (poe.ninja)
-                    if it.rarity == Rarity::Unique {
-                        if let Some(&(_, low)) = db.uniques_by_base.get(&prices::normalize(&it.base)).and_then(|v| v.last()) {
-                            let name = format!("Único não id. {}", it.base);
-                            if ritual_open {
-                                pins.add(&name, low, pos.x, pos.y, cell_size(pos));
-                                pins_dirty = true;
-                            }
-                            remember(
-                                &mut history,
-                                PriceEntry { name, category: "unid".into(), min: low, max: low, listings: None },
-                                1,
-                            );
-                            panel_dirty = true;
-                        }
-                    }
-                    target = Some((Target::Item(it), queries));
-                }
-                Some(Detection::Gem(g)) => {
-                    if cfg.debug {
-                        println!("[gema] {} nível {} qualidade {} corrompida {} ({} ms)", g.name, g.level, g.quality, g.corrupted, res.ms);
-                    }
-                    let queries =
-                        if cfg.trade_enabled { trade::build_gem_queries(&g, &cfg.trade_status) } else { Vec::new() };
-                    target = Some((Target::Gem(g), queries));
-                }
-                None => {
-                    ov.hide_label();
-                    // o tooltip pode ter aparecido depois da captura: tenta de novo
-                    if tries < 2 {
-                        retry_at = Some(Instant::now() + Duration::from_millis(300));
-                        scanned_seq = u64::MAX;
-                    }
-                    if cfg.debug {
-                        println!("[nada] ({} ms)", res.ms);
-                    }
-                }
-            }
-            if let Some((t, queries)) = target {
-                anchor = pos;
-                let key = queries.first().map(|(_, q)| q.to_string());
-                // mesmo item de antes: mantém o resultado do trade
-                let prev = shown.as_ref().filter(|s| s.key.is_some() && s.key == key);
-                let keep = prev.and_then(|s| s.trade.clone());
-                let used = prev.map_or(0, |s| s.used);
-                // com "só no atalho": busca se o atalho foi apertado agora há pouco, ou se já
-                // tinha sido pedida para este mesmo item
-                let asked = arm_until.is_some_and(|t| Instant::now() <= t);
-                // no ritual a busca sai sozinha (poucos itens, e o preço fica preso na grade)
-                let armed = !cfg.trade_on_hotkey || asked || ritual_open || prev.is_some_and(|s| s.armed);
-                arm_until = None;
-                let wait = match (queries.is_empty() || keep.is_some(), armed) {
-                    (true, _) => Wait::Idle,
-                    (false, true) => Wait::Searching,
-                    (false, false) => Wait::Hotkey,
-                };
-                ov.show_label(t.lines(&cfg, &db, keep.as_ref(), used, wait), label_at.0, label_at.1);
-                shown = Some(ShownItem {
-                    item: t,
-                    key,
-                    queries,
-                    used,
-                    trade: keep,
-                    next_try: Instant::now() + if asked { Duration::ZERO } else { trade_dwell },
-                    in_flight: false,
-                    armed,
-                });
-            }
-        }
-
         // Dispara a busca no trade se o mouse continua no item
         if let Some(s) = shown.as_mut() {
             if ov.label_visible
-                && s.armed
                 && !s.in_flight
                 && !matches!(s.trade, Some(TradeOut::Prices { .. }) | Some(TradeOut::Error(_)))
                 && Instant::now() >= s.next_try
@@ -1839,24 +1753,6 @@ fn run(mut cfg: Config) {
                 ov.show_label(lines, anchor.x + cfg.label_offset_x, anchor.y + cfg.label_offset_y);
             } else {
                 shown = None;
-            }
-        }
-
-        // Pede leitura quando o mouse está parado
-        let retry_ready = retry_at.map_or(true, |t| Instant::now() >= t);
-        if !paused
-            && focus_ok
-            && !in_flight
-            && scanned_seq != seq
-            && last_move.elapsed() >= dwell
-            && retry_ready
-            && !shared.read().unwrap().items.is_empty()
-        {
-            let rect = scan_rect(&cfg, pos);
-            if req_tx.send(ScanReq { seq, rect, cursor: pos }).is_ok() {
-                in_flight = true;
-                scanned_seq = seq;
-                tries += 1;
             }
         }
 
@@ -1996,7 +1892,7 @@ fn cli_ritual_file(cfg: &Config, args: &[String]) {
         Ok(v) => v,
         Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
     };
-    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let m = RECT { left: 0, top: 0, right: w, bottom: h };
     let (x, y, cw, ch) = ritual::title_rect(m);
     let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
     for row in y..y + ch {
@@ -2004,7 +1900,7 @@ fn cli_ritual_file(cfg: &Config, args: &[String]) {
         crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
     }
     let t = Instant::now();
-    let anchor = scan_ritual(&engine, (x, y, cw, ch), Some(crop));
+    let anchor = scan_ritual(&engine, (x, y, cw, ch), crop);
     println!(
         "área {x},{y} {cw}x{ch} · janela de favores: {} ({} ms) · título em {:?}",
         if anchor.is_some() { "ABERTA" } else { "não achei" },
@@ -2178,7 +2074,6 @@ fn cli_hud_gallery(cfg: &Config, args: &[String]) {
     let boxes: Vec<(&str, Vec<Line>)> = vec![
         ("moeda (pilha)", label_lines(cfg, &db, &found(entry("Exalted Orb", "Currency", 1.0, 1.0, Some(900)), Some(20), true))),
         ("único", label_lines(cfg, &db, &found(entry("Astramentis", "Accessories", 640.0, 700.0, Some(3)), None, false))),
-        ("raro, esperando atalho", item_lines(cfg, &db, &rare, None, 0, Wait::Hotkey)),
         ("raro, buscando", item_lines(cfg, &db, &rare, None, 0, Wait::Searching)),
         ("raro, com preço", item_lines(cfg, &db, &rare, Some(&prices_out), 22, Wait::Idle)),
         ("gema", gem_lines(cfg, &db, &gem, Some(&gem_out), 3, Wait::Idle)),
@@ -2329,7 +2224,7 @@ fn cli_essence_file(cfg: &Config, args: &[String]) {
         Ok(v) => v,
         Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
     };
-    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let m = RECT { left: 0, top: 0, right: w, bottom: h };
     let (x, y, cw, ch) = essence::panel_rect(m);
     let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
     for row in y..y + ch {
@@ -2337,7 +2232,7 @@ fn cli_essence_file(cfg: &Config, args: &[String]) {
         crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
     }
     let t = Instant::now();
-    let rows = scan_essences(cfg, &engine, &db, (x, y, cw, ch), Some(crop));
+    let rows = scan_essences(cfg, &engine, &db, (x, y, cw, ch), crop);
     println!("área {x},{y} {cw}x{ch} · {} essências em {} ms", rows.len(), t.elapsed().as_millis());
     let (lines, lx, ly) = essence_lines(cfg, &db, &rows);
     for r in &rows {
@@ -2378,7 +2273,7 @@ fn cli_runeshape_file(cfg: &Config, args: &[String]) {
         Ok(v) => v,
         Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
     };
-    let m = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+    let m = RECT { left: 0, top: 0, right: w, bottom: h };
     let (x, y, cw, ch) = rows_rect(m);
     let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
     for row in y..y + ch {
@@ -2386,7 +2281,7 @@ fn cli_runeshape_file(cfg: &Config, args: &[String]) {
         crop.extend_from_slice(&img[start..start + (cw * 4) as usize]);
     }
     let t = Instant::now();
-    let rows = scan_rows(cfg, &engine, (x, y, cw, ch), Some(crop));
+    let rows = scan_rows(cfg, &engine, (x, y, cw, ch), crop);
     println!("área {x},{y} {cw}x{ch} · {} linhas de runeshape em {} ms", rows.len(), t.elapsed().as_millis());
     let gp = runeshape::GemPrices::load();
     let (lines, lx, ly) = row_lines(cfg, &db, &gp, &rows);
@@ -2418,6 +2313,43 @@ fn cli_runeshape_file(cfg: &Config, args: &[String]) {
     }
 }
 
+/// O que um aperto do atalho leria num print da tela inteira, com o mouse em x y.
+fn cli_press_file(cfg: &Config, args: &[String]) {
+    let num = |i: usize| args.get(i).and_then(|a| a.parse::<i32>().ok());
+    let (Some(path), Some(x), Some(y)) = (args.first(), num(1), num(2)) else {
+        return eprintln!("uso: --press-file <print da tela inteira> <x> <y>");
+    };
+    let Some((db, mods, engine)) = init_ocr(cfg) else { return };
+    let (px, w, h) = match ocr::load_image(path) {
+        Ok(v) => v,
+        Err(e) => return eprintln!("não consegui abrir {path}: {e}"),
+    };
+    let shot = Shot { px, m: RECT { left: 0, top: 0, right: w, bottom: h } };
+    let req = ScanReq { shot, cursor: POINT { x, y }, skip_grid: false, skip_stash: false };
+    let icons = icons::IconDb::load();
+    let t = Instant::now();
+    let price = |v: f64| prices::fmt_value(&db, v, &cfg.display_currency);
+    read_shot(cfg, &engine, &db, mods.as_deref(), &icons, &req, |s| {
+        let what = match s {
+            Scan::Ritual(o) => format!("ritual aberto: {o}"),
+            Scan::Item(None, _) => "item: nenhum".into(),
+            Scan::Item(Some(Detection::Priced(f)), _) => format!("item: {} = {}", f.entry.name, price(f.entry.min)),
+            Scan::Item(Some(Detection::Item(i)), _) => format!("item: {} {} ({} mods)", i.rarity.label(), i.base, i.mods.len()),
+            Scan::Item(Some(Detection::Gem(g)), _) => format!("gema: {}", g.name),
+            Scan::RitualItems(_, _, v) => {
+                format!("grade: {}", v.iter().map(|(f, v)| format!("{} {}", f.name, price(*v))).collect::<Vec<_>>().join(" | "))
+            }
+            Scan::Rows(r) => format!("runeshapes: {} linhas", r.len()),
+            Scan::Stash(m) => format!("stash: {} essências", m.len()),
+            Scan::Essences(e) => format!("monstro: {} essências", e.len()),
+            Scan::Fail(e) => format!("erro: {e}"),
+            Scan::Done => "fim".into(),
+        };
+        println!("{:>5} ms  {what}", t.elapsed().as_millis());
+    });
+    println!("{:>5} ms  fim", t.elapsed().as_millis());
+}
+
 fn cli_ocr_test(cfg: &Config, secs: u64) {
     let Some((db, mods, engine)) = init_ocr(cfg) else { return };
     println!("Coloque o mouse sobre o item; lendo em {secs} s...");
@@ -2426,10 +2358,15 @@ fn cli_ocr_test(cfg: &Config, secs: u64) {
     unsafe {
         let _ = GetCursorPos(&mut pos);
     }
-    let rect = scan_rect(cfg, pos);
+    let shot = match Shot::take(pos) {
+        Ok(s) => s,
+        Err(e) => return eprintln!("erro: {e}"),
+    };
+    let rect = scan_rect(cfg, shot.m, pos);
     println!("área {:?}, mouse {},{}", rect, pos.x, pos.y);
     let t = Instant::now();
-    match scan(cfg, &engine, &db, mods.as_deref(), rect, pos) {
+    let (cx, cy) = ((pos.x - rect.0) as f32, (pos.y - rect.1) as f32);
+    match analyze(cfg, &engine, &db, mods.as_deref(), shot.crop(rect), rect.2, rect.3, cx, cy) {
         Ok(a) => print_analysis(cfg, &db, &a, t.elapsed().as_millis()),
         Err(e) => eprintln!("erro: {e}"),
     }

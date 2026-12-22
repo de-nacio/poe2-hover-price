@@ -267,6 +267,18 @@ pub fn accept(diff: f32, second: f32) -> bool {
     (diff <= 12.0 && margin >= 1.5) || (diff <= 16.0 && margin >= 2.5) || (diff <= 19.0 && margin >= 4.0)
 }
 
+/// Igual a `accept`, mas itens de 2+ casas (equipamentos únicos) precisam bater quase
+/// perfeito: um pedaço de 1x3 cortando dois itens raros diferentes pode parecer a arte de um
+/// único caro (ex.: capacete + armadura lidos como Belmund's Bane a 5 div). Únicos de verdade
+/// ficam abaixo de ~9; os falsos ficam acima de 16.
+pub fn accept_item(diff: f32, second: f32, w: usize, h: usize) -> bool {
+    if w * h > 1 {
+        diff <= 12.0 && second - diff >= 1.5
+    } else {
+        accept(diff, second)
+    }
+}
+
 pub fn diff(region: &[u8], icon: &Icon) -> Option<f32> {
     let (w, h) = (icon.w as usize * S, icon.h as usize * S);
     let small = icon.w == 1 && icon.h == 1;
@@ -329,7 +341,7 @@ pub fn match_items(img: &Img, g: &Grid, occ: &[bool], icons: &[Icon]) -> Vec<Fou
     let mut used = vec![false; COLS * ROWS];
     let mut out = Vec::new();
     for ((c, r, w, h), (d, idx, second)) in cands {
-        if !accept(d, second) {
+        if !accept_item(d, second, w, h) {
             if std::env::var_os("POE2_RITUAL_DEBUG").is_some() && d <= 30.0 {
                 eprintln!("  recusado ({c},{r}) {w}x{h}: {} {d:.1}, 2º {second:.1}", icons[idx].name);
             }
@@ -421,6 +433,18 @@ mod tests {
         assert!(!accept(16.8, 17.6)); // pedaço de um cajado parecido com dois únicos
         assert!(!accept(17.8, 20.5));
         assert!(!accept(25.0, 40.0));
+    }
+
+    #[test]
+    fn big_items_need_close_match() {
+        // únicos de verdade num print real
+        assert!(accept_item(5.7, 30.0, 2, 2));
+        assert!(accept_item(8.5, 20.0, 2, 4));
+        // pedaços de raros lidos como únicos caros (Belmund's Bane, Byrnabas)
+        assert!(!accept_item(17.3, 21.5, 1, 3));
+        assert!(!accept_item(17.4, 22.0, 2, 1));
+        // omens e moedas (1 casa) seguem a regra de antes
+        assert!(accept_item(15.2, 17.8, 1, 1));
     }
 
     #[test]

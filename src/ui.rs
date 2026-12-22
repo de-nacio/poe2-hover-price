@@ -538,7 +538,6 @@ fn rows(leagues: &[String]) -> Vec<Row> {
             pick(&[("ask", "avisar"), ("auto", "instalar sozinho"), ("off", "desligado")]),
         ),
         r(0, "open_launcher", "Abrir esta janela ao iniciar", Kind::Check),
-        a(0, "dwell_ms", "Mouse parado antes de ler (ms)", Kind::Num(0, 3000)),
         a(0, "refresh_minutes", "Atualizar preços a cada (min)", Kind::Num(5, 1440)),
         a(0, "require_game_focus", "Só ler com o jogo em foco", Kind::Check),
         a(0, "", "Leitura da tela (OCR)", Kind::Header),
@@ -557,7 +556,7 @@ fn rows(leagues: &[String]) -> Vec<Row> {
         a(0, "max_match_distance", "Distância nome ↔ mouse (px)", Kind::Num(100, 8000)),
         a(0, "ocr_preprocess", "Tratar a imagem antes do OCR", Kind::Check),
         a(0, "debug", "Log detalhado (debug)", Kind::Check),
-        r(1, "", "Preços automáticos", Kind::Header),
+        r(1, "", "O que o atalho lê, além do item", Kind::Header),
         r(1, "runeshape_auto", "Runeshapes da expedição", Kind::Check),
         r(1, "ritual_pins", "Favores do ritual", Kind::Check),
         r(1, "essence_prices", "Essências nos monstros presos", Kind::Check),
@@ -565,7 +564,6 @@ fn rows(leagues: &[String]) -> Vec<Row> {
         a(1, "runeshape_max_items", "Itens na lista de runeshapes", Kind::Num(5, 80)),
         r(1, "", "Trade (mágicos, raros e gemas)", Kind::Header),
         r(1, "trade_enabled", "Buscar preço no trade oficial", Kind::Check),
-        r(1, "trade_on_hotkey", "Só buscar ao apertar o atalho", Kind::Check),
         r(1, "hud_details", "Mostrar detalhes da busca", Kind::Check),
         a(1, "trade_margin", "Margem nos mods (%)", Kind::Num(0, 50)),
         a(
@@ -574,13 +572,12 @@ fn rows(leagues: &[String]) -> Vec<Row> {
             "Vendedores",
             pick(&[("online", "online"), ("securable", "compra instantânea"), ("any", "qualquer um")]),
         ),
-        a(1, "trade_dwell_ms", "Espera antes do trade (ms)", Kind::Num(0, 10000)),
         a(1, "trade_cache_minutes", "Guardar resultado (min)", Kind::Num(1, 240)),
         r(2, "", "Atalhos", Kind::Header),
         r(
             2,
             "hotkey_trade",
-            "Buscar preço (trade)",
+            "Ver preços (lê a tela)",
             Kind::Text(["Alt+F", "Ctrl+D", "Alt+D", "Ctrl+F", "Alt+Q", "Alt+W", "F4", "F5"].map(String::from).to_vec()),
         ),
         r(2, "hotkey_toggle", "Pausar o overlay", Kind::Pick(fkeys.clone())),
@@ -1234,7 +1231,7 @@ unsafe fn paint_window(st: &Settings, hdc: HDC, rc: &RECT) {
     line.left += s(16);
     text(hdc, st.fonts[F_HEAD], state, &line, C_TEXT, DT_LEFT | DT_VCENTER);
     line.left += text_width(hdc, st.fonts[F_HEAD], state) + s(10);
-    let mut info = Vec::new();
+    let mut info = vec![format!("aponte e aperte {}", st.base.borrow().hotkey_trade)];
     if !stt.league.is_empty() {
         info.push(stt.league.clone());
     }
@@ -1787,6 +1784,6 @@ mod tests {
         assert_eq!(back.ocr_scale, 1.5);
         assert_eq!(back.trade_margin, 15);
         let d: Config = toml::from_str(&config::render(&Config::default())).unwrap();
-        assert_eq!(d.dwell_ms, Config::default().dwell_ms);
+        assert_eq!(d.hotkey_trade, Config::default().hotkey_trade);
     }
 }

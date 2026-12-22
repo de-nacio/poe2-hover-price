@@ -8,8 +8,6 @@ pub struct Config {
     pub league: String,
     /// auto | divine | exalted | chaos
     pub display_currency: String,
-    /// Tempo com o mouse parado antes de ler o tooltip
-    pub dwell_ms: u64,
     /// Largura da área capturada em volta do mouse (px)
     pub capture_width: i32,
     /// Altura da área capturada; 0 = altura inteira do monitor
@@ -36,7 +34,7 @@ pub struct Config {
     pub runeshape_x: i32,
     pub runeshape_y: i32,
     pub runeshape_max_items: usize,
-    /// lê a janela "Runeshape Combinations" do jogo e põe o preço ao lado de cada linha
+    /// ao apertar o atalho com a janela "Runeshape Combinations" aberta, põe o preço ao lado de cada linha
     pub runeshape_auto: bool,
     /// abre o launcher (janela de configurações) quando o programa inicia
     pub open_launcher: bool,
@@ -48,9 +46,7 @@ pub struct Config {
     pub stash_essences: bool,
     /// rótulo com detalhes: mods usados na busca, menor preço, categoria, aviso de OCR
     pub hud_details: bool,
-    /// itens com preço do trade (brancos, mágicos, raros, gemas): só busca ao apertar o atalho
-    pub trade_on_hotkey: bool,
-    /// atalho que busca o preço no trade do item sob o mouse
+    /// atalho que lê a tela, uma vez por aperto, e mostra os preços (o nome é de versões antigas)
     pub hotkey_trade: String,
     /// atualizações: "ask" (avisa), "auto" (instala sozinho fora do jogo) ou "off"
     pub update_mode: String,
@@ -58,7 +54,6 @@ pub struct Config {
     /// busca de mágicos/raros: cada mod com valor >= o do item menos esta % (0 = exato)
     pub trade_margin: u32,
     pub trade_status: String,
-    pub trade_dwell_ms: u64,
     pub trade_cache_minutes: u64,
     pub debug: bool,
 }
@@ -68,7 +63,6 @@ impl Default for Config {
         Self {
             league: "auto".into(),
             display_currency: "auto".into(),
-            dwell_ms: 150,
             capture_width: 1100,
             capture_height: 0,
             ocr_language: "en-US".into(),
@@ -97,13 +91,11 @@ impl Default for Config {
             essence_prices: true,
             stash_essences: true,
             hud_details: false,
-            trade_on_hotkey: true,
             hotkey_trade: "Alt+F".into(),
             update_mode: "ask".into(),
             trade_enabled: true,
             trade_margin: 10,
             trade_status: "online".into(),
-            trade_dwell_ms: 400,
             trade_cache_minutes: 15,
             debug: false,
         }
@@ -125,8 +117,10 @@ league = {league}
 # auto = divine se valer >= 1 div, senão exalted
 display_currency = {display_currency}
 
-# Milissegundos com o mouse parado antes de ler o tooltip
-dwell_ms = {dwell_ms}
+# Atalho que lê a tela e mostra o preço do item sob o mouse e das janelas do jogo abertas.
+# Um aperto = uma leitura. As regras da GGG não permitem ler a tela sem apertar uma tecla:
+# https://www.pathofexile.com/developer/docs#policy
+hotkey_trade = {hotkey_trade}
 
 # Área capturada em volta do mouse para achar o tooltip (pixels físicos)
 capture_width = {capture_width}
@@ -166,19 +160,18 @@ hotkey_runeshape = {hotkey_runeshape}     # mostra/oculta o painel
 runeshape_x = {runeshape_x}            # negativo = distância da borda direita da tela
 runeshape_y = {runeshape_y}
 runeshape_max_items = {runeshape_max_items}
-# Com a janela "Runeshape Combinations" aberta, mostra o preço ao lado de cada linha.
-# Lê o lado esquerdo da tela ~1x por segundo enquanto o jogo está em foco.
+# Atalho com a janela "Runeshape Combinations" aberta: preço ao lado de cada linha.
 runeshape_auto = {runeshape_auto}
 
-# Ritual: com a janela de favores aberta, o preço de cada item em que você passa o mouse
-# fica preso em cima dele, e o mais valioso ganha destaque
+# Ritual: atalho com a janela de favores aberta prende o preço em cima de cada item
+# reconhecido, e o mais valioso ganha destaque
 ritual_pins = {ritual_pins}
 
-# Monstro preso por essências: com o mouse nele, o preço de cada essência aparece ao lado
+# Monstro preso por essências: atalho com o mouse nele, e o preço de cada essência aparece ao lado
 # do nome no painel do monstro (topo da tela), e o total quando há mais de uma
 essence_prices = {essence_prices}
 
-# Essências no stash: reconhece cada uma pelo ícone e mostra o preço e uma moldura,
+# Essências no stash (atalho com ele aberto): reconhece cada uma pelo ícone e mostra o preço e uma moldura,
 # pela conta com os preços do poe.ninja e as receitas do Forgemaster:
 # vermelho = vender, azul = subir (3 iguais = 1 do nível acima), verde = fundir
 # (3 Greater/Perfect = 1 aleatória do mesmo nível); "a→b" = vale a, passa a valer b
@@ -186,12 +179,6 @@ stash_essences = {stash_essences}
 
 # Rótulo com detalhes: mods usados na busca, menor preço, categoria e aviso de OCR
 hud_details = {hud_details}
-
-# Itens cujo preço vem do trade (brancos, mágicos, raros, não identificados, gemas):
-# true = só busca quando você aperta o atalho (evita gastar o limite do trade à toa);
-# false = busca sozinho ao parar o mouse. Itens do poe.ninja sempre aparecem só com o mouse.
-trade_on_hotkey = {trade_on_hotkey}
-hotkey_trade = {hotkey_trade}
 
 # Abre a janela do launcher ao iniciar (depois ela fica no ícone da bandeja)
 open_launcher = {open_launcher}
@@ -207,7 +194,6 @@ update_mode = {update_mode}
 trade_enabled = {trade_enabled}
 trade_margin = {trade_margin}          # % abaixo do valor de cada mod
 trade_status = {trade_status}     # online | securable (só compra instantânea) | any
-trade_dwell_ms = {trade_dwell_ms}        # tempo extra parado no item antes de buscar no trade
 trade_cache_minutes = {trade_cache_minutes}
 
 # Log detalhado (linhas lidas pelo OCR); o --ocr-test salva debug_capture.bmp
@@ -215,7 +201,6 @@ debug = {debug}
 "#,
         league = q(&c.league),
         display_currency = q(&c.display_currency),
-        dwell_ms = c.dwell_ms,
         capture_width = c.capture_width,
         capture_height = c.capture_height,
         ocr_language = q(&c.ocr_language),
@@ -244,13 +229,11 @@ debug = {debug}
         essence_prices = c.essence_prices,
         stash_essences = c.stash_essences,
         hud_details = c.hud_details,
-        trade_on_hotkey = c.trade_on_hotkey,
         hotkey_trade = q(&c.hotkey_trade),
         update_mode = q(&c.update_mode),
         trade_enabled = c.trade_enabled,
         trade_margin = c.trade_margin,
         trade_status = q(&c.trade_status),
-        trade_dwell_ms = c.trade_dwell_ms,
         trade_cache_minutes = c.trade_cache_minutes,
         debug = c.debug,
     )
@@ -279,9 +262,10 @@ pub fn load() -> Config {
                 // arquivo de uma versão anterior: acrescenta as opções novas (com comentários)
                 let have: Vec<String> = toml::from_str::<toml::Table>(&text).map(|t| t.keys().cloned().collect()).unwrap_or_default();
                 let all = serde_json::to_value(&cfg).ok().and_then(|v| v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>())).unwrap_or_default();
-                if all.iter().any(|k| !have.contains(k)) {
+                // ou tira as que não existem mais
+                if all.iter().any(|k| !have.contains(k)) || have.iter().any(|k| !all.contains(k)) {
                     match save(&cfg) {
-                        Ok(()) => println!("[config] opções novas acrescentadas em {}", path.display()),
+                        Ok(()) => println!("[config] opções atualizadas em {}", path.display()),
                         Err(e) => eprintln!("[config] não consegui atualizar {}: {e}", path.display()),
                     }
                 }

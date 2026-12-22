@@ -1,18 +1,25 @@
 # poe2-hover-price
 
-Overlay leve para Path of Exile 2: **passe o mouse no item e o preço aparece**, sem apertar nenhuma tecla.
+Overlay leve para Path of Exile 2: **aponte para o item, aperte Alt+F e o preço aparece**.
 
 ## Como funciona
 
-1. O mouse fica parado por ~150 ms sobre um item (com o jogo em foco).
-2. O programa captura a área da tela em volta do mouse, onde o jogo desenha o tooltip.
+1. Com o jogo em foco, você aperta **Alt+F**.
+2. O programa tira **um** print do monitor naquele instante.
 3. O **OCR nativo do Windows** lê o texto. Não precisa de Tesseract nem de outras dependências.
-4. O programa acha o nome de item conhecido mais perto do mouse e mostra o preço do **poe.ninja** num rótulo ao lado.
+4. O preço do item sob o mouse aparece ao lado dele. Se houver uma janela conhecida aberta (ritual, runeshapes, essências), os preços dela aparecem no mesmo aperto.
 
-Os preços são baixados de uma vez (cerca de 25 requisições a cada 30 min) e ficam em memória. O hover nunca faz requisição de rede, então a resposta é instantânea e não há risco de rate limit.
+Os preços do **poe.ninja** são baixados de uma vez (cerca de 25 requisições a cada 30 min) e ficam em memória. Itens mágicos, raros, brancos e gemas são buscados no trade oficial.
 
-**O programa não lê a memória do jogo e não envia teclas nem cliques para ele.** Ele só olha a tela, como um print. Mesmo assim, a GGG é quem decide o que os termos de uso permitem.
+## Regras da GGG
 
+A [política de ferramentas da GGG](https://www.pathofexile.com/developer/docs#policy) diz que a tela só pode ser lida **uma vez por tecla apertada**, e que o usuário precisa saber o que é feito com os dados. Descumprir pode encerrar a conta de quem cria e de quem usa.
+
+- **Um aperto = um print.** Nada é lido por tempo, por movimento do mouse ou em nova tentativa. Só `Shot::take` (`src/main.rs`) lê a tela.
+- O print é lido no seu computador e descartado. Para o trade vai só a descrição do item (base, mods, nível), nunca a imagem.
+- O programa não lê a memória nem os arquivos do jogo e não envia teclas nem cliques para ele.
+
+**As versões até a 1.2.7 liam a tela sozinhas, o que não segue essa regra. Não use essas versões.** O programa não é aprovado pela GGG, e é ela quem decide o que os termos permitem.
 
 ## Instalador e atualização automática
 
@@ -50,11 +57,11 @@ O poe.ninja tem preço para:
 | Uncut Gems, Lineage Support Gems | Uncut Skill Gem (Level 20), suportes de linhagem |
 | Únicos e tablets | Armas, armaduras, acessórios, frascos, charms, joias, relíquias, Precursor Tablets |
 
-**Ritual, expedição e stash:** aperte **F7** para abrir o painel de histórico. Varra o mouse pelas recompensas do ritual ou do vendedor: cada item reconhecido entra no painel, **ordenado do mais caro para o mais barato** e multiplicado pelo tamanho da pilha. Aperte **F6** para limpar o painel antes do próximo ritual.
+**Ritual, expedição e stash:** aperte **F7** para abrir o painel de histórico. Cada item que você consulta com Alt+F entra no painel, **ordenado do mais caro para o mais barato** e multiplicado pelo tamanho da pilha. Aperte **F6** para limpar o painel antes do próximo ritual.
 
 ## Runeshapes da expedição
 
-**Automático:** com a janela **Runeshape Combinations** do jogo aberta, o preço de cada recompensa aparece **ao lado da linha**, sem passar o mouse e sem apertar nada (já multiplicado pela quantidade, ex.: "2x Divine Orb"). O overlay reconhece a janela pelas próprias linhas ("1x" + nome de uma recompensa conhecida). Para isso ele lê o lado esquerdo da tela (~31% da largura) cerca de 1× por segundo, só com o jogo em foco e o overlay ativo; cada leitura leva ~50 ms. Gemas que estão na janela e ainda não têm preço passam na frente da fila do trade ("buscando…"). Desligue em Configurações → "Preço ao lado da janela de runeshapes" (`runeshape_auto`).
+Com a janela **Runeshape Combinations** do jogo aberta, aperte **Alt+F**: o preço de cada recompensa aparece **ao lado da linha** (já multiplicado pela quantidade, ex.: "2x Divine Orb"). Rolou a lista? Aperte de novo. Os preços somem com Esc, Espaço, W/A/S/D ou depois de 2 min. Gemas que ainda não têm preço passam na frente da fila do trade. Desligue em Configurações → "Runeshapes da expedição" (`runeshape_auto`).
 
 Para testar num print da tela inteira: `.\poe2-hover-price.exe --runeshape-file print.png`.
 
@@ -62,7 +69,7 @@ Para testar num print da tela inteira: `.\poe2-hover-price.exe --runeshape-file 
 
 - A lista de receitas (283 runeshapes: moedas, gemas, runas, ligas e únicos) vem embutida no programa, extraída de [pathofexile2.th.gl](https://pathofexile2.th.gl/guides/all-runeshape-combinations). Se a GGG mudar as receitas num patch, ela precisa ser atualizada.
 - Moedas, runas e ligas usam o preço do poe.ninja.
-- As 58 gemas são buscadas no trade **em segundo plano**, uma a cada 20 s (nível 20 primeiro), para sobrar limite para as buscas do mouse. A primeira volta leva uns 20 min; os preços ficam em `runeshape_trade.json` e valem por 6 h. O título do painel mostra o andamento ("gemas no trade 12/58").
+- As 58 gemas são buscadas no trade **em segundo plano**, uma a cada 20 s (nível 20 primeiro), para sobrar limite para as suas consultas. A primeira volta leva uns 20 min; os preços ficam em `runeshape_trade.json` e valem por 6 h. O título do painel mostra o andamento ("gemas no trade 12/58").
 - Únicos aleatórios ("Unique Ring", "Rare Unique Item") e "5x Random Currency" não têm preço fixo e ficam de fora.
 
 Posição e tamanho: `runeshape_x` (negativo = distância da borda direita), `runeshape_y` e `runeshape_max_items` no `config.toml`. Para ver o painel no terminal: `.\poe2-hover-price.exe --runeshapes`.
@@ -90,7 +97,7 @@ Nesses itens o preço depende dos mods, então o poe.ninja não serve. O overlay
 O rótulo mostra na hora os tiers (T1 dourado, T2 verde). O preço aparece logo depois: ≈ mediana dos 5 mais baratos, com o número de anúncios e o mínimo. O link da busca vai para o log (bandeja → Ver log), para você abrir no navegador.
 
 **Limite do trade:** o site permite ~5 buscas a cada 10 s e ~30 a cada 5 min, e bloqueia por até 30 min quem passa disso. O overlay:
-- só busca depois de o mouse ficar `trade_dwell_ms` (400 ms) parado no item;
+- só busca o item quando você aperta o atalho;
 - guarda resultados por 15 min;
 - lê os cabeçalhos de limite do site e sempre deixa 1 de margem.
 
@@ -133,6 +140,7 @@ Se o link falhar com `LNK1104`, o caminho da pasta é longo demais para o linker
 
 | Tecla | Ação |
 |---|---|
+| Alt+F | lê a tela uma vez e mostra os preços |
 | F8 | liga/desliga o overlay |
 | F7 | mostra/oculta o painel de histórico |
 | F6 | limpa o histórico |
@@ -160,6 +168,9 @@ O texto que antes ia para o console fica em `poe2-hover-price.log`, ao lado do .
 # roda o OCR num print do jogo (PNG/JPG/BMP); x y = onde estava o mouse no print
 .\poe2-hover-price.exe --ocr-file print.png 820 600
 
+# tudo o que um Alt+F leria num print da tela inteira, com o mouse em x y
+.\poe2-hover-price.exe --press-file print.png 820 600
+
 # força baixar os preços agora
 .\poe2-hover-price.exe --refresh
 ```
@@ -168,14 +179,13 @@ Se ele não reconhecer itens, rode `--ocr-test` com o mouse sobre o item no jogo
 
 - `ocr_scale = 1.5` em 1080p, quando o texto é pequeno.
 - `capture_width` maior, quando o tooltip aparece longe do mouse.
-- `dwell_ms` menor ou maior, para o tempo de reação.
-- `debug = true` (ou "Log detalhado" nas configurações) para ver no log tudo o que foi lido a cada hover.
+- `debug = true` (ou "Log detalhado" nas configurações) para ver no log tudo o que foi lido a cada aperto.
 
 ## Estrutura
 
 | Arquivo | Função |
 |---|---|
-| `src/main.rs` | loop principal: mouse parado → pede leitura → mostra rótulo; atalhos; histórico |
+| `src/main.rs` | loop principal: atalho → um print → leitura → mostra os preços; atalhos; histórico |
 | `src/prices.rs` | baixa e guarda os preços do poe.ninja (`/poe2/api/economy/...`), cache em disco |
 | `src/matcher.rs` | encontra o nome do item nas linhas do OCR (exato, trecho ou aproximado) e lê "Stack Size" |
 | `src/item.rs` | reconhece mágico/raro: raridade pela cor, base, mods e tier de cada mod |

@@ -1,8 +1,8 @@
 [package]
 name = "poe2-hover-price"
-version = "1.2.6"
+version = "1.3.0"
 edition = "2021"
-description = "Overlay leve para PoE2: mostra o preço do item ao passar o mouse (OCR do tooltip + poe.ninja)"
+description = "Overlay leve para PoE2: mostra o preço do item ao apertar um atalho (OCR do tooltip + poe.ninja)"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

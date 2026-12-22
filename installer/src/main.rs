@@ -100,7 +100,7 @@ fn install(o: &Opts) -> Result<(), String> {
     let what = if update { "Atualizar" } else { "Instalar" };
     let text = format!(
         "{what} o {APP} {VERSION}?\n\n\
-         Overlay de preços do Path of Exile 2: passe o mouse num item e veja o preço \
+         Overlay de preços do Path of Exile 2: aponte para um item e aperte Alt+F para ver o preço \
          (poe.ninja e trade oficial). Também mostra o valor dos runeshapes da expedição.\n\n\
          Pasta:\n{}\n\n\
          Cria atalhos no Menu Iniciar e na Área de Trabalho. Não precisa de administrador.{}",
@@ -138,7 +138,7 @@ fn install(o: &Opts) -> Result<(), String> {
          • Abra pelo atalho \"{APP}\" (Menu Iniciar ou Área de Trabalho).\n\
          • Ele fica como uma moeda dourada na bandeja, perto do relógio.\n\
          • Jogo em modo janela ou janela sem bordas, com o cliente em inglês.\n\
-         • Passe o mouse num item e espere um instante: o preço aparece ao lado.\n\n\
+         • Aponte para um item e aperte Alt+F: o preço aparece ao lado.\n\n\
          Abrir agora?",
         if update { "atualizado" } else { "instalado" }
     );
@@ -221,7 +221,7 @@ fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path) -> windows::core::
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(target.as_os_str()))?;
         link.SetWorkingDirectory(&HSTRING::from(workdir.as_os_str()))?;
-        link.SetDescription(&HSTRING::from("Preço de itens do Path of Exile 2 ao passar o mouse"))?;
+        link.SetDescription(&HSTRING::from("Preço de itens do Path of Exile 2 com um atalho"))?;
         link.SetIconLocation(&HSTRING::from(target.as_os_str()), 0)?;
         let file: IPersistFile = link.cast()?;
         file.Save(&HSTRING::from(lnk.as_os_str()), true)
